@@ -153,12 +153,12 @@ svg {
 .topbar {
   position: fixed;
   z-index: 60;
-  top: var(--topbar-top);
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
   width: min(100%, var(--column));
-  height: var(--topbar-h);
-  padding: 8px 16px;
+  height: calc(var(--topbar-top) + var(--topbar-h));
+  padding: calc(var(--topbar-top) + 8px) 16px 8px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1682,7 +1682,8 @@ progress::-moz-progress-bar {
 .chat-view {
   position: fixed;
   z-index: 120;
-  top: var(--topbar-top);
+  top: 0;
+  padding-top: var(--topbar-top);
   bottom: 0;
   left: 50%;
   transform: translateX(-50%);

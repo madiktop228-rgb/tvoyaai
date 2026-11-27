@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppIcon, CoinIcon, StarIcon, type IconId } from "./icons";
 import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characterById, characters } from "./characters";
@@ -22,11 +22,19 @@ type AppState = {
   coins: number; plan: PlanId; planUntil: number; pairs: string[]; configs: PairMap; owned: string[];
   dailyClaim: string; claimed: string[]; settings: { initiative: boolean; photos: boolean; rpg: boolean; noHints: boolean };
   usage: Usage;
+  /** Server-owned (never persisted locally): daily message limit (null = unlimited), packs, adult flag, DB message count. */
+  messageLimit: number | null; messagePack: number; adultConfirmed: boolean; messagesTotal: number;
 };
+type Me = {
+  plan: PlanId; plan_until: string | null; adult_confirmed: boolean; coins: number; owned: string[];
+  usage: { date: string; messages_used: number; messages_limit: number | null };
+  message_pack: number; daily_claimed: boolean; claimed_tasks: string[]; messages_total: number;
+};
+type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
 type InvoiceProduct = "messages_30" | "unlimited_day" | "premium_month" | "plan_basic" | "plan_premium" | "plan_vip" | "plan_elite" | "plan_ultimate" | "plan_basic_year" | "plan_premium_year" | "plan_vip_year" | "plan_elite_year" | "plan_ultimate_year" | "coins_100" | "coins_500" | "coins_1200";
 type TelegramUser = { id?: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
 type TelegramWebApp = {
-  ready?: () => void; expand?: () => void; initDataUnsafe?: { user?: TelegramUser };
+  ready?: () => void; expand?: () => void; initData?: string; initDataUnsafe?: { user?: TelegramUser };
   safeAreaInset?: { top: number; bottom: number; left: number; right: number };
   contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
   onEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
@@ -37,7 +45,8 @@ type TelegramWebApp = {
 
 declare global { interface Window { Telegram?: { WebApp?: TelegramWebApp } } }
 
-const STORE_KEY = "tvoyaaibot:product:v4";
+const STORE_KEY = "tvoyaaibot:product:v5";
+const GUEST_NOTICE = "Откройте приложение в Telegram, чтобы начать общение";
 const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
 const today = () => new Date().toISOString().slice(0, 10);
@@ -47,7 +56,19 @@ const initialState = (): AppState => ({
   coins: 0, plan: "free", planUntil: 0, pairs: [], configs: {}, owned: [], dailyClaim: "", claimed: [],
   settings: { initiative: true, photos: true, rpg: false, noHints: false },
   usage: { date: today(), messages: 0, photos: 0, voices: 0, videos: 0 },
+  messageLimit: planById.free.messageLimit, messagePack: 0, adultConfirmed: false, messagesTotal: 0,
 });
+
+async function callApi<T = object>(path: string, body: Record<string, unknown> = {}): Promise<ApiResult<T>> {
+  const initData = window.Telegram?.WebApp?.initData || "";
+  try {
+    const response = await fetch(`/api/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, initData }) });
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, data };
+  } catch {
+    return { ok: false, status: 0, data: { code: "network", error: "Нет соединения" } as ApiResult<T>["data"] };
+  }
+}
 const fmt = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}K` : `${value}`;
 const scenarioOptions = (character: Character): { title: string; icon: IconId }[] => [
   { title: character.scenario, icon: "sparkle" },
@@ -78,6 +99,8 @@ export default function Home() {
   const [notice, setNotice] = useState("");
   const [hydrated, setHydrated] = useState(false);
   const [user, setUser] = useState<TelegramUser>({ first_name: "Гость" });
+  const [guest, setGuest] = useState(false);
+  const [adultOpen, setAdultOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
   const active = activeId ? characterById[activeId] : undefined;
@@ -85,7 +108,22 @@ export default function Home() {
   const activeChat = activeId ? chats[activeId] : undefined;
   const effectivePlan: PlanId = app.planUntil > Date.now() ? app.plan : "free";
   const plan = planById[effectivePlan];
-  const remaining = plan.messageLimit > 1000 ? Infinity : Math.max(0, plan.messageLimit - app.usage.messages);
+  const remaining = app.messageLimit === null ? Infinity : Math.max(0, app.messageLimit - app.usage.messages) + app.messagePack;
+
+  const applyMe = useCallback((me: Me) => {
+    setApp((current) => ({
+      ...current, coins: me.coins, plan: me.plan, planUntil: me.plan_until ? Date.parse(me.plan_until) : 0, owned: me.owned,
+      usage: { ...current.usage, date: me.usage.date, messages: me.usage.messages_used },
+      messageLimit: me.usage.messages_limit, messagePack: me.message_pack, adultConfirmed: me.adult_confirmed,
+      dailyClaim: me.daily_claimed ? today() : "", claimed: me.claimed_tasks, messagesTotal: me.messages_total,
+    }));
+  }, []);
+  const refreshMe = useCallback(async () => {
+    const result = await callApi<Me>("me");
+    if (result.ok) applyMe(result.data);
+    return result.ok ? result.data : null;
+  }, [applyMe]);
+  const requireTelegram = () => { if (guest) { toast(GUEST_NOTICE); return false; } return true; };
 
   useEffect(() => {
     const webApp = window.Telegram?.WebApp;
@@ -104,16 +142,18 @@ export default function Home() {
     if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
     webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
     try {
-      const stored = JSON.parse(localStorage.getItem(STORE_KEY) || "null") as AppState | null;
+      const stored = JSON.parse(localStorage.getItem(STORE_KEY) || "null") as Pick<AppState, "pairs" | "configs" | "settings"> | null;
       const storedChats = JSON.parse(localStorage.getItem(CHAT_KEY) || "{}") as ChatMap;
       const storedFavorites = JSON.parse(localStorage.getItem(FAVORITE_KEY) || "[]") as string[];
-      if (stored) setApp({ ...initialState(), ...stored, usage: stored.usage?.date === today() ? stored.usage : { date: today(), messages: 0, photos: 0, voices: 0, videos: 0 } });
+      if (stored) setApp((current) => ({ ...current, pairs: stored.pairs || [], configs: stored.configs || {}, settings: { ...current.settings, ...stored.settings } }));
       setChats(storedChats); setFavorites(new Set(storedFavorites));
     } catch { /* Device-local data can safely reset. */ }
     setHydrated(true);
+    if (webApp?.initData) void refreshMe(); else setGuest(true);
     return () => { webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { if (hydrated) localStorage.setItem(STORE_KEY, JSON.stringify(app)); }, [app, hydrated]);
+  useEffect(() => { if (hydrated) localStorage.setItem(STORE_KEY, JSON.stringify({ pairs: app.pairs, configs: app.configs, settings: app.settings })); }, [app.pairs, app.configs, app.settings, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(CHAT_KEY, JSON.stringify(chats)); }, [chats, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(FAVORITE_KEY, JSON.stringify([...favorites])); }, [favorites, hydrated]);
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }); }, [activeChat?.messages.length, typing]);
@@ -132,14 +172,18 @@ export default function Home() {
   const toast = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3500); };
   const toggleFavorite = (id: string) => setFavorites((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; });
 
-  function addPair(character: Character) {
+  function addPair(character: Character): boolean {
+    if (!app.pairs.includes(character.id) && app.pairs.length >= planById[effectivePlan].characterLimit) {
+      toast("Лимит пар на вашем тарифе исчерпан"); setDetailId(null); go("plans"); return false;
+    }
     setApp((current) => ({ ...current, pairs: current.pairs.includes(character.id) ? current.pairs : [...current.pairs, character.id], configs: { ...current.configs, [character.id]: draftConfig } }));
     window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
     toast(`${character.name} добавлена в пары`);
+    return true;
   }
 
   function enterChat(character: Character) {
-    addPair(character);
+    if (!requireTelegram() || !addPair(character)) return;
     setChats((current) => current[character.id] ? current : { ...current, [character.id]: { characterId: character.id, updatedAt: Date.now(), messages: [{ id: uid(), role: "assistant", content: character.opening, createdAt: Date.now() }] } });
     setDetailId(null); setActiveId(character.id);
   }
@@ -147,66 +191,119 @@ export default function Home() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!active || !message.trim() || typing) return;
+    if (!requireTelegram()) return;
     if (remaining <= 0) { go("plans"); setActiveId(null); return; }
-    const mine: Message = { id: uid(), role: "user", content: message.trim(), createdAt: Date.now() };
+    const text = message.trim();
+    const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now() };
     const messages = [...(activeChat?.messages || []), mine];
     setChats((current) => ({ ...current, [active.id]: { characterId: active.id, messages, updatedAt: Date.now() } }));
-    setApp((current) => ({ ...current, usage: { ...current.usage, messages: current.usage.messages + 1 } }));
     setMessage(""); setTyping(true);
-    const wait = new Promise((resolve) => window.setTimeout(resolve, 1400 + Math.random() * 1200));
-    let reply = "Мне интересно, как ты это видишь. Давай не будем спешить и продолжим отсюда.";
-    try {
-      const config = app.configs[active.id] || defaultConfig();
-      const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-        characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
-        scenario: scenarioOptions(active)[config.scenario]?.title,
-        messages: messages.map(({ role, content }) => ({ role, content })),
-      }) });
-      const data = await response.json() as { reply?: string };
-      if (response.ok && data.reply) reply = data.reply;
-    } catch { /* Keep chat responsive if provider is briefly unavailable. */ }
-    await wait;
-    const answer: Message = { id: uid(), role: "assistant", content: reply, createdAt: Date.now() };
-    setChats((current) => ({ ...current, [active.id]: { characterId: active.id, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
+    const wait = new Promise((resolve) => window.setTimeout(resolve, 900 + Math.random() * 900));
+    const config = app.configs[active.id] || defaultConfig();
+    const result = await callApi<{ reply?: string; usage?: Me["usage"]; message_pack?: number }>("chat", {
+      characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
+      scenario: scenarioOptions(active)[config.scenario]?.title,
+      messages: messages.map(({ role, content }) => ({ role, content })),
+    });
+    if (result.ok && result.data.reply) {
+      await wait;
+      const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now() };
+      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
+      const usage = result.data.usage;
+      if (usage) setApp((current) => ({ ...current, messageLimit: usage.messages_limit, messagePack: result.data.message_pack ?? current.messagePack, usage: { ...current.usage, date: usage.date, messages: usage.messages_used }, messagesTotal: current.messagesTotal + 1 }));
+    } else {
+      // Nothing was charged: take the message back so the user can retry.
+      setChats((current) => ({ ...current, [active.id]: { ...(current[active.id] || { characterId: active.id }), updatedAt: Date.now(), messages: (current[active.id]?.messages || []).filter((item) => item.id !== mine.id) } }));
+      setMessage(text);
+      const code = result.data.code;
+      if (code === "limit") { void refreshMe(); setActiveId(null); go("plans"); toast("Лимит сообщений на сегодня закончился"); }
+      else if (code === "adult_required") setAdultOpen(true);
+      else if (code === "plan_required") { setActiveId(null); go("plans"); toast(result.data.error || "Нужен другой тариф"); }
+      else toast(result.data.error || "Не удалось получить ответ");
+    }
     setTyping(false);
   }
 
-  function claimDaily() {
+  async function confirmAdult() {
+    if (!requireTelegram()) return;
+    const result = await callApi("adult/confirm");
+    if (!result.ok) return toast(result.data.error || "Не удалось подтвердить");
+    setApp((current) => ({ ...current, adultConfirmed: true }));
+    setDraftConfig((current) => ({ ...current, tone: "mature" }));
+    setAdultOpen(false);
+  }
+
+  async function claimDaily() {
+    if (!requireTelegram()) return;
     if (app.dailyClaim === today()) return toast("Бонус сегодня уже получен");
-    setApp((current) => ({ ...current, coins: current.coins + 5, dailyClaim: today() }));
-    toast("Получено 5 монет");
+    const result = await callApi<{ coins?: number; reward?: number }>("daily");
+    if (result.ok && typeof result.data.coins === "number") {
+      const coins = result.data.coins;
+      setApp((current) => ({ ...current, coins, dailyClaim: today() }));
+      toast(`Получено ${result.data.reward ?? 5} монет`);
+    } else {
+      if (result.data.code === "already_claimed") setApp((current) => ({ ...current, dailyClaim: today() }));
+      toast(result.data.error || "Не удалось получить бонус");
+    }
   }
 
-  function claimTask(id: string, reward: number, ready: boolean) {
-    if (!ready || app.claimed.includes(id)) return;
-    setApp((current) => ({ ...current, coins: current.coins + reward, claimed: [...current.claimed, id] }));
-    toast(`Получено ${reward} монет`);
+  async function claimTask(id: string, reward: number, ready: boolean) {
+    if (!ready || app.claimed.includes(id) || !requireTelegram()) return;
+    const progress = id === "favorite" ? favorites.size : id === "pair" ? app.pairs.length : app.messagesTotal;
+    const result = await callApi<{ coins?: number; reward?: number; claimed_tasks?: string[] }>("tasks/claim", { taskId: id, progress });
+    if (result.ok && typeof result.data.coins === "number") {
+      const { coins, claimed_tasks } = result.data;
+      setApp((current) => ({ ...current, coins: coins as number, claimed: claimed_tasks || [...current.claimed, id] }));
+      toast(`Получено ${result.data.reward ?? reward} монет`);
+    } else {
+      if (result.data.code === "already_claimed") void refreshMe();
+      toast(result.data.error || "Не удалось получить награду");
+    }
   }
 
-  function buyShopItem(id: string, price: number, required: PlanId) {
+  async function buyShopItem(id: string, price: number, required: PlanId) {
     if (!hasPlan(effectivePlan, required)) { go("plans"); return toast(`Нужен тариф ${planById[required].name}`); }
     if (app.owned.includes(id)) return toast("Уже в коллекции");
     if (app.coins < price) return toast("Не хватает монет — пополни баланс в профиле");
-    setApp((current) => ({ ...current, coins: current.coins - price, owned: [...current.owned, id] }));
-    toast("Добавлено в коллекцию");
+    if (!requireTelegram()) return;
+    const result = await callApi<{ coins?: number; owned?: string[] }>("shop/buy", { itemId: id });
+    if (result.ok && typeof result.data.coins === "number") {
+      const { coins, owned } = result.data;
+      setApp((current) => ({ ...current, coins: coins as number, owned: owned || [...current.owned, id] }));
+      toast("Добавлено в коллекцию");
+    } else {
+      if (result.data.code === "owned" || result.data.code === "coins") void refreshMe();
+      toast(result.data.error || "Не удалось купить");
+    }
   }
 
-  async function pay(productId: InvoiceProduct, activation?: { plan?: PlanId; coins?: number; days?: number }) {
+  async function pay(productId: InvoiceProduct) {
+    if (!requireTelegram()) return;
     setPaying(productId);
     try {
-      const response = await fetch("/api/invoice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId }) });
-      const data = await response.json() as { invoiceUrl?: string; error?: string };
-      if (!response.ok || !data.invoiceUrl) throw new Error(data.error || "Счёт недоступен");
+      const result = await callApi<{ url?: string }>("invoice", { product: productId });
+      if (!result.ok || !result.data.url) throw new Error(result.data.error || "Счёт недоступен");
+      const url = result.data.url;
       const webApp = window.Telegram?.WebApp;
-      if (!webApp?.openInvoice) { window.open(data.invoiceUrl, "_blank", "noopener,noreferrer"); toast("Счёт открыт в Telegram"); setPaying(null); return; }
-      webApp.openInvoice(data.invoiceUrl, (status) => {
+      if (!webApp?.openInvoice) { window.open(url, "_blank", "noopener,noreferrer"); toast("Счёт открыт в Telegram"); setPaying(null); return; }
+      webApp.openInvoice(url, (status) => {
         if (status === "paid") {
-          setApp((current) => ({ ...current, coins: current.coins + (activation?.coins || 0), plan: activation?.plan || current.plan, planUntil: activation?.plan ? Date.now() + (activation.days || 30) * 86400000 : current.planUntil }));
-          toast("Оплата прошла — доступ активирован"); webApp.HapticFeedback?.notificationOccurred?.("success");
+          toast("Оплата получена — обновляю доступ"); webApp.HapticFeedback?.notificationOccurred?.("success");
+          void waitForGrant();
         } else if (status === "failed") toast("Telegram не смог завершить оплату");
         setPaying(null);
       });
     } catch (error) { toast(error instanceof Error ? error.message : "Не удалось создать счёт"); setPaying(null); }
+  }
+
+  /** The bot grants the purchase asynchronously after successful_payment: poll /me for ~5 seconds. */
+  async function waitForGrant() {
+    const before = `${app.plan}|${app.planUntil}|${app.coins}|${app.messagePack}`;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 800 : 1100));
+      const me = await refreshMe();
+      if (me && `${me.plan}|${me.plan_until ? Date.parse(me.plan_until) : 0}|${me.coins}|${me.message_pack}` !== before) { toast("Доступ активирован"); return; }
+    }
   }
   const nav: { id: Section; icon: IconId; label: string }[] = [
     { id: "feed", icon: "home", label: "Лента" },
@@ -262,6 +359,7 @@ export default function Home() {
           openDetail={openDetail}
           toggleFavorite={toggleFavorite}
           goPlans={() => go("plans")}
+          guest={guest}
         />
       )}
       {section === "pairs" && (
@@ -278,14 +376,14 @@ export default function Home() {
           onCoins={() => go("profile")}
         />
       )}
-      {section === "tasks" && <TasksScreen app={app} chatCount={app.usage.messages} favorites={favorites.size} onDaily={claimDaily} onClaim={claimTask} />}
+      {section === "tasks" && <TasksScreen app={app} chatCount={app.messagesTotal} favorites={favorites.size} onDaily={claimDaily} onClaim={claimTask} />}
       {section === "plans" && (
         <PlansScreen
           billing={billing}
           currentPlan={effectivePlan}
           paying={paying}
           setBilling={setBilling}
-          onBuy={(id) => pay(`plan_${id}${billing === "year" ? "_year" : ""}` as InvoiceProduct, { plan: id, days: billing === "year" ? 365 : 30 })}
+          onBuy={(id) => pay(`plan_${id}${billing === "year" ? "_year" : ""}` as InvoiceProduct)}
         />
       )}
       {section === "profile" && (
@@ -294,7 +392,7 @@ export default function Home() {
           app={app}
           plan={plan}
           onToggle={(key) => setApp((current) => ({ ...current, settings: { ...current.settings, [key]: !current.settings[key] } }))}
-          onCoins={(amount) => pay(amount === 100 ? "coins_100" : amount === 500 ? "coins_500" : "coins_1200", { coins: amount })}
+          onCoins={(amount) => pay(amount === 100 ? "coins_100" : amount === 500 ? "coins_500" : "coins_1200")}
           onNotice={toast}
         />
       )}
@@ -314,7 +412,7 @@ export default function Home() {
           config={draftConfig}
           paired={app.pairs.includes(detail.id)}
           favorite={favorites.has(detail.id)}
-          onConfig={setDraftConfig}
+          onConfig={(next) => { if (next.tone === "mature" && !app.adultConfirmed) { if (requireTelegram()) setAdultOpen(true); return; } setDraftConfig(next); }}
           onFavorite={() => toggleFavorite(detail.id)}
           onClose={() => setDetailId(null)}
           onPair={() => addPair(detail)}
@@ -336,6 +434,27 @@ export default function Home() {
           onPlans={() => { setActiveId(null); go("plans"); }}
           listRef={listRef}
         />
+      )}
+      {adultOpen && (
+        <div className="overlay sheet-overlay" role="dialog" aria-modal="true" aria-label="Подтверждение возраста">
+          <button className="overlay-dismiss" aria-label="Закрыть" onClick={() => setAdultOpen(false)} />
+          <section className="filter-sheet">
+            <header>
+              <div>
+                <h2>Только для взрослых</h2>
+                <p>Режим 18+ доступен с 18 лет</p>
+              </div>
+              <button className="icon-button" aria-label="Закрыть" onClick={() => setAdultOpen(false)}><AppIcon id="close" size={20} /></button>
+            </header>
+            <div className="filter-body">
+              <p className="hint">Подтверждая, вы заявляете, что вам исполнилось 18 лет. Все персонажи — вымышленные совершеннолетние, общение строится на согласии и уважении границ.</p>
+            </div>
+            <footer>
+              <button className="secondary" onClick={() => setAdultOpen(false)}>Отмена</button>
+              <button className="primary" onClick={confirmAdult}>Мне исполнилось 18</button>
+            </footer>
+          </section>
+        </div>
       )}
       {filterOpen && (
         <FilterSheet
@@ -378,10 +497,10 @@ function ResourceDock({ coins, messages, photos, voices, videos, onCoins }: { co
   );
 }
 
-function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans }: {
+function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest }: {
   filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; filterCount: number; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
-  openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goPlans: () => void;
+  openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goPlans: () => void; guest: boolean;
 }) {
   const tabs: { id: CategoryFilter; label: string }[] = [
     { id: "all", label: "Все" },
@@ -395,6 +514,7 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
         <h1>Найдите свою пару</h1>
         <p>{filtered.length} собеседников готовы к разговору</p>
       </div>
+      {guest && <p className="plan-note" role="status">{GUEST_NOTICE}</p>}
       <button className="offer-link" onClick={goPlans}>
         <span>Premium со скидкой — только 24 часа</span>
         <AppIcon id="chevronRight" size={16} />
@@ -659,7 +779,7 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
     { key: "noHints", title: "Без подсказок в конце", text: "Не завершает ответ списком вариантов" },
   ];
   const usage: { icon: IconId; label: string; value: string }[] = [
-    { icon: "message", label: "сообщения", value: `${app.usage.messages}/${plan.messageLimit > 1000 ? "∞" : plan.messageLimit}` },
+    { icon: "message", label: "сообщения", value: `${app.usage.messages}/${app.messageLimit ?? "∞"}` },
     { icon: "image", label: "фото", value: `${app.usage.photos}/${plan.photoLimit}` },
     { icon: "mic", label: "голос", value: `${app.usage.voices}/${plan.voiceLimit}` },
     { icon: "video", label: "видео", value: `${app.usage.videos}/${plan.videoLimit}` },
