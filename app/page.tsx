@@ -126,7 +126,8 @@ export default function Home() {
   const requireTelegram = () => { if (guest) { toast(GUEST_NOTICE); return false; } return true; };
 
   useEffect(() => {
-    const webApp = window.Telegram?.WebApp;
+    let webApp: TelegramWebApp | undefined;
+    let cancelled = false;
     const applySafeArea = () => {
       const css = getComputedStyle(document.documentElement);
       const top = Math.max(webApp?.safeAreaInset?.top || 0, webApp?.contentSafeAreaInset?.top || 0,
@@ -138,9 +139,19 @@ export default function Home() {
       document.documentElement.style.setProperty("--app-safe-top", `${top}px`);
       document.documentElement.style.setProperty("--app-safe-bottom", `${bottom}px`);
     };
-    webApp?.ready?.(); webApp?.expand?.(); applySafeArea();
-    if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
-    webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
+    applySafeArea();
+    // telegram-web-app.js may finish loading after hydration: wait for it before deciding "guest".
+    const connectTelegram = (attempt = 0) => {
+      if (cancelled) return;
+      const candidate = window.Telegram?.WebApp;
+      if (!candidate?.initData && attempt < 60) { window.setTimeout(() => connectTelegram(attempt + 1), 50); return; }
+      webApp = candidate;
+      webApp?.ready?.(); webApp?.expand?.(); applySafeArea();
+      if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
+      webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
+      if (webApp?.initData) { setGuest(false); void refreshMe(); } else setGuest(true);
+    };
+    connectTelegram();
     try {
       const stored = JSON.parse(localStorage.getItem(STORE_KEY) || "null") as Pick<AppState, "pairs" | "configs" | "settings"> | null;
       const storedChats = JSON.parse(localStorage.getItem(CHAT_KEY) || "{}") as ChatMap;
@@ -149,8 +160,7 @@ export default function Home() {
       setChats(storedChats); setFavorites(new Set(storedFavorites));
     } catch { /* Device-local data can safely reset. */ }
     setHydrated(true);
-    if (webApp?.initData) void refreshMe(); else setGuest(true);
-    return () => { webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); };
+    return () => { cancelled = true; webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { if (hydrated) localStorage.setItem(STORE_KEY, JSON.stringify({ pairs: app.pairs, configs: app.configs, settings: app.settings })); }, [app.pairs, app.configs, app.settings, hydrated]);
