@@ -53,7 +53,7 @@ const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "romance", model: "qwen", style: "standard" });
+const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "mature", model: "qwen", style: "standard" });
 const initialState = (): AppState => ({
   coins: 0, plan: "free", planUntil: 0, pairs: [], configs: {}, owned: [], dailyClaim: "", claimed: [],
   settings: { initiative: true, photos: true, rpg: false, noHints: false },
@@ -992,7 +992,7 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
 
 function CharacterSheet({ character, currentPlan, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onPlans }: { character: Character; currentPlan: PlanId; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onPlans: () => void }) {
   const scenarios = scenarioOptions(character);
-  const matureOpen = hasPlan(currentPlan, "premium");
+  const photosOpen = hasPlan(currentPlan, "premium");
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={character.name}>
       <button className="overlay-dismiss" aria-label="Закрыть" onClick={onClose} />
@@ -1012,7 +1012,7 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
         <div className="sheet-body">
           <h3>Фото</h3>
           <div className="photo-tiles">
-            {(["top", "center", "bottom"] as const).map((pos) => matureOpen ? (
+            {(["top", "center", "bottom"] as const).map((pos) => photosOpen ? (
               <div key={pos} className="photo-tile open"><img src={character.image} alt={`${character.name}, фото`} style={{ objectPosition: pos }} /></div>
             ) : (
               <button key={pos} className="photo-tile" aria-label="Фото откроется на Premium. Перейти к тарифам" onClick={onPlans}>
@@ -1043,11 +1043,11 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
               <b>Романтика</b>
               <span>Уверенное развитие без спешки</span>
             </button>
-            <button className={config.tone === "mature" ? "active" : ""} aria-pressed={config.tone === "mature"} onClick={() => matureOpen ? onConfig({ ...config, tone: "mature" }) : onPlans()}>
+            <button className={config.tone === "mature" ? "active" : ""} aria-pressed={config.tone === "mature"} onClick={() => onConfig({ ...config, tone: "mature" })}>
               <AppIcon id="flame" size={20} />
               <b>Откровенный 18+</b>
               <span>
-                {matureOpen ? "Взрослый режим с границами" : <><AppIcon id="lock" size={12} /> Доступно от Premium</>}
+                Без ограничений по тарифу
               </span>
             </button>
           </div>
