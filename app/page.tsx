@@ -24,11 +24,19 @@ type AppState = {
   usage: Usage;
   /** Server-owned (never persisted locally): daily message limit (null = unlimited), packs, adult flag, DB message count. */
   messageLimit: number | null; messagePack: number; adultConfirmed: boolean; messagesTotal: number;
+  /** Daily streak, task list and referral data, all rendered from the server. */
+  server: ServerRewards | null;
 };
-type Me = {
+type ServerTask = { id: string; title: string; text: string; reward: number; progress: number; goal: number; claimed: boolean; verified: boolean; repeatable?: boolean };
+type ServerRewards = {
+  daily: { claimed_today: boolean; streak_day: number; rewards: number[] };
+  tasks: ServerTask[];
+  referral: { link: string; invited: number; activated: number; earned: number };
+};
+type Me = ServerRewards & {
   plan: PlanId; plan_until: string | null; adult_confirmed: boolean; coins: number; owned: string[];
   usage: { date: string; messages_used: number; messages_limit: number | null };
-  message_pack: number; daily_claimed: boolean; claimed_tasks: string[]; messages_total: number;
+  message_pack: number; claimed_tasks: string[]; messages_total: number;
 };
 type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
 type InvoiceProduct = "messages_30" | "unlimited_day" | "premium_month" | "plan_basic" | "plan_premium" | "plan_vip" | "plan_elite" | "plan_ultimate" | "plan_basic_year" | "plan_premium_year" | "plan_vip_year" | "plan_elite_year" | "plan_ultimate_year" | "coins_100" | "coins_500" | "coins_1200";
@@ -40,6 +48,7 @@ type TelegramWebApp = {
   onEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
   offEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
   close?: () => void;
+  openTelegramLink?: (url: string) => void;
   openInvoice?: (url: string, callback: (status: "paid" | "cancelled" | "failed" | "pending") => void) => void;
   HapticFeedback?: { impactOccurred?: (style: "light" | "medium") => void; notificationOccurred?: (type: "success" | "error") => void };
 };
@@ -58,7 +67,7 @@ const initialState = (): AppState => ({
   coins: 0, plan: "free", planUntil: 0, pairs: [], configs: {}, owned: [], dailyClaim: "", claimed: [],
   settings: { initiative: true, photos: true, rpg: false, noHints: false },
   usage: { date: today(), messages: 0, photos: 0, voices: 0, videos: 0 },
-  messageLimit: planById.free.messageLimit, messagePack: 0, adultConfirmed: false, messagesTotal: 0,
+  messageLimit: planById.free.messageLimit, messagePack: 0, adultConfirmed: false, messagesTotal: 0, server: null,
 });
 
 async function callApi<T = object>(path: string, body: Record<string, unknown> = {}): Promise<ApiResult<T>> {
@@ -125,7 +134,8 @@ export default function Home() {
       ...current, coins: me.coins, plan: me.plan, planUntil: me.plan_until ? Date.parse(me.plan_until) : 0, owned: me.owned,
       usage: { ...current.usage, date: me.usage.date, messages: me.usage.messages_used },
       messageLimit: me.usage.messages_limit, messagePack: me.message_pack, adultConfirmed: me.adult_confirmed,
-      dailyClaim: me.daily_claimed ? today() : "", claimed: me.claimed_tasks, messagesTotal: me.messages_total,
+      dailyClaim: me.daily.claimed_today ? today() : "", claimed: me.claimed_tasks, messagesTotal: me.messages_total,
+      server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
     }));
   }, []);
   const refreshMe = useCallback(async () => {
@@ -273,14 +283,17 @@ export default function Home() {
 
   async function claimDaily() {
     if (!requireTelegram()) return;
-    if (app.dailyClaim === today()) return toast("Бонус сегодня уже получен");
-    const result = await callApi<{ coins?: number; reward?: number }>("daily");
+    if (app.server?.daily.claimed_today) return toast("Бонус сегодня уже получен");
+    const result = await callApi<{ coins?: number; reward?: number; streak_day?: number }>("daily");
     if (result.ok && typeof result.data.coins === "number") {
-      const coins = result.data.coins;
-      setApp((current) => ({ ...current, coins, dailyClaim: today() }));
-      toast(`Получено ${result.data.reward ?? 5} монет`);
+      const { coins, reward, streak_day } = result.data;
+      setApp((current) => ({
+        ...current, coins: coins as number, dailyClaim: today(),
+        server: current.server ? { ...current.server, daily: { ...current.server.daily, claimed_today: true, streak_day: streak_day ?? current.server.daily.streak_day } } : current.server,
+      }));
+      toast(`Получено ${reward} монет`);
     } else {
-      if (result.data.code === "already_claimed") setApp((current) => ({ ...current, dailyClaim: today() }));
+      if (result.data.code === "already_claimed") void refreshMe();
       toast(result.data.error || "Не удалось получить бонус");
     }
   }
@@ -291,7 +304,10 @@ export default function Home() {
     const result = await callApi<{ coins?: number; reward?: number; claimed_tasks?: string[] }>("tasks/claim", { taskId: id, progress });
     if (result.ok && typeof result.data.coins === "number") {
       const { coins, claimed_tasks } = result.data;
-      setApp((current) => ({ ...current, coins: coins as number, claimed: claimed_tasks || [...current.claimed, id] }));
+      setApp((current) => ({
+        ...current, coins: coins as number, claimed: claimed_tasks || [...current.claimed, id],
+        server: current.server ? { ...current.server, tasks: current.server.tasks.map((task) => (task.id === id ? { ...task, claimed: true } : task)) } : current.server,
+      }));
       toast(`Получено ${result.data.reward ?? reward} монет`);
     } else {
       if (result.data.code === "already_claimed") void refreshMe();
@@ -418,7 +434,7 @@ export default function Home() {
           onCoins={() => go("profile")}
         />
       )}
-      {section === "tasks" && <TasksScreen app={app} chatCount={app.messagesTotal} favorites={favorites.size} onDaily={claimDaily} onClaim={claimTask} />}
+      {section === "tasks" && <TasksScreen app={app} chatCount={app.messagesTotal} favorites={favorites.size} onDaily={claimDaily} onClaim={claimTask} onNotice={toast} />}
       {section === "plans" && (
         <PlansScreen
           billing={billing}
@@ -805,41 +821,82 @@ function ShopScreen({ filters, owned, currentPlan, coins, onFilter, onBuy, onCoi
   );
 }
 
-function TasksScreen({ app, chatCount, favorites, onDaily, onClaim }: { app: AppState; chatCount: number; favorites: number; onDaily: () => void; onClaim: (id: string, reward: number, ready: boolean) => void }) {
-  const tasks: { id: string; icon: IconId; title: string; text: string; reward: number; progress: number; goal: number }[] = [
-    { id: "messages", icon: "message", title: "Дойди до 10 сообщений", text: "Общайся и получи бонус", reward: 50, progress: Math.min(chatCount, 10), goal: 10 },
-    { id: "favorite", icon: "heart", title: "Добавь 3 избранных", text: "Собери свою подборку", reward: 30, progress: Math.min(favorites, 3), goal: 3 },
-    { id: "pair", icon: "sparkle", title: "Создай первую пару", text: "Выбери сценарий и стиль", reward: 25, progress: Math.min(app.pairs.length, 1), goal: 1 },
-  ];
-  const claimedToday = app.dailyClaim === today();
+const TASK_ICONS: Record<string, IconId> = { first_message: "message", messages: "message", favorite: "heart", pair: "sparkle", invite: "users" };
+
+function copyReferral(link: string, onNotice: (text: string) => void) {
+  if (!link) return onNotice("Ссылка пока недоступна");
+  void Promise.resolve(navigator.clipboard?.writeText(link)).then(() => onNotice("Ссылка скопирована"), () => onNotice("Не удалось скопировать"));
+}
+
+function shareReferral(link: string, onNotice: (text: string) => void) {
+  if (!link) return onNotice("Ссылка пока недоступна");
+  const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Познакомься с ней в Твоей — AI-собеседницы 18+")}`;
+  const webApp = window.Telegram?.WebApp;
+  if (webApp?.openTelegramLink) webApp.openTelegramLink(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+function TasksScreen({ app, chatCount, favorites, onDaily, onClaim, onNotice }: { app: AppState; chatCount: number; favorites: number; onDaily: () => void; onClaim: (id: string, reward: number, ready: boolean) => void; onNotice: (text: string) => void }) {
+  const server = app.server;
+  const daily = server?.daily;
+  const rewards = daily?.rewards ?? [10, 10, 10, 10, 10, 10, 30];
+  const streakDay = daily?.streak_day ?? 1;
+  const claimedToday = Boolean(daily?.claimed_today);
+  const tasks = (server?.tasks ?? []).map((task) => {
+    const local = task.id === "favorite" ? favorites : task.id === "pair" ? app.pairs.length : task.id === "messages" || task.id === "first_message" ? chatCount : task.progress;
+    return { ...task, progress: task.claimed ? task.goal : task.id === "invite" ? task.progress : Math.min(local, task.goal) };
+  });
+  const available = tasks.filter((task) => !task.repeatable && !task.claimed).reduce((sum, task) => sum + task.reward, 0) + (daily && !claimedToday ? rewards[streakDay - 1] ?? 0 : 0);
+  const referral = server?.referral;
   return (
     <section className="screen">
       <div className="title-row"><h1>Задания</h1></div>
       <div className="reward-summary">
         <span>Заработано в заданиях<b><CoinIcon size={16} /> {app.coins}</b></span>
-        <span>Ещё доступно<b><AppIcon id="plus" size={14} />105</b></span>
+        <span>Ещё доступно<b><AppIcon id="plus" size={14} />{available}</b></span>
       </div>
       <article className="daily">
         <h2><AppIcon id="gift" size={18} /> Ежедневный бонус</h2>
         <div className="daily-days">
-          {[5, 10, 15, 20, 25, 30, 35].map((value, index) => (
-            <span className={index === 0 ? "active" : ""} key={value}>
-              <b>{value}</b>
-              <small>День {index + 1}</small>
-            </span>
-          ))}
+          {rewards.map((value, index) => {
+            const day = index + 1;
+            const done = day < streakDay || (day === streakDay && claimedToday);
+            return (
+              <span className={day === streakDay ? "active" : done ? "done" : ""} key={day}>
+                <b>{value}</b>
+                {done ? <AppIcon id="check" size={12} /> : <small>День {day}</small>}
+              </span>
+            );
+          })}
         </div>
-        <button onClick={onDaily} disabled={claimedToday}>
-          {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : "Получить +5"}
+        <button onClick={onDaily} disabled={claimedToday || !daily}>
+          {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : `Получить +${rewards[streakDay - 1] ?? 10}`}
         </button>
+        <p className="daily-note">Заходи каждый день: на 7-й день 30 монет. Пропуск дня обнуляет серию.</p>
       </article>
       <div className="task-cards">
         {tasks.map((task, index) => {
+          if (task.id === "invite") {
+            return (
+              <article className="invite-task" key={task.id} style={stagger(index)}>
+                <AppIcon id="users" size={20} className="task-icon" />
+                <div>
+                  <h2>{task.title}</h2>
+                  <p>{task.text}</p>
+                  <b className="reward"><CoinIcon size={14} /> +{task.reward}</b>
+                  <button className="link-chip" onClick={() => copyReferral(referral?.link ?? "", onNotice)} aria-label="Копировать ссылку">
+                    <AppIcon id="link" size={14} /> <span>{referral?.link ?? "Ссылка загружается"}</span>
+                  </button>
+                  <small>Приглашено: {referral?.invited ?? 0} · Активировали: {referral?.activated ?? 0} · Заработано: {referral?.earned ?? 0}</small>
+                </div>
+                <button onClick={() => shareReferral(referral?.link ?? "", onNotice)}>Поделиться</button>
+              </article>
+            );
+          }
           const done = task.progress >= task.goal;
-          const claimed = app.claimed.includes(task.id);
           return (
             <article key={task.id} style={stagger(index)}>
-              <AppIcon id={task.icon} size={20} className="task-icon" />
+              <AppIcon id={TASK_ICONS[task.id] ?? "sparkle"} size={20} className="task-icon" />
               <div>
                 <h2>{task.title}</h2>
                 <p>{task.text}</p>
@@ -847,8 +904,8 @@ function TasksScreen({ app, chatCount, favorites, onDaily, onClaim }: { app: App
                 <small>Прогресс: {task.progress}/{task.goal}</small>
                 <progress value={task.progress} max={task.goal} />
               </div>
-              <button disabled={!done || claimed} aria-label={claimed ? "Получено" : done ? "Забрать награду" : "Не выполнено"} onClick={() => onClaim(task.id, task.reward, done)}>
-                {claimed ? <AppIcon id="check" size={16} /> : done ? "Забрать" : "В процессе"}
+              <button disabled={!done || task.claimed} aria-label={task.claimed ? "Получено" : done ? "Забрать награду" : "Не выполнено"} onClick={() => onClaim(task.id, task.reward, done)}>
+                {task.claimed ? <AppIcon id="check" size={16} /> : done ? "Забрать" : "В процессе"}
               </button>
             </article>
           );
@@ -950,7 +1007,7 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
       <article className="referral">
         <h2><AppIcon id="users" size={18} /> Пригласи друга</h2>
         <p>50 монет после первых 10 сообщений друга</p>
-        <button onClick={() => { navigator.clipboard?.writeText("https://t.me/TvoyaAIbot?start=ref"); onNotice("Ссылка скопирована"); }}>
+        <button onClick={() => copyReferral(app.server?.referral.link ?? "", onNotice)}>
           <AppIcon id="link" size={16} />
           Копировать ссылку
         </button>
