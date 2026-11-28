@@ -90,9 +90,16 @@ const onlineIds = new Set(onlineList.map((c) => c.id));
 const fmt = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}K` : `${value}`;
 const scenarioOptions = (character: Character): { title: string; icon: IconId }[] => [
   { title: character.scenario, icon: "sparkle" },
-  { title: `Случайная встреча с ${character.name}`, icon: "sun" },
+  { title: `Случайная встреча с ${character.nameInstrumental}`, icon: "sun" },
   { title: `Поздний разговор наедине`, icon: "moon" },
 ];
+
+/** Render *действия* from the model as italics; everything else stays plain text. */
+function renderMessage(text: string) {
+  return text.split(/(\*[^*\n]{1,400}\*)/g).map((part, index) =>
+    part.length > 2 && part.startsWith("*") && part.endsWith("*") ? <em key={index}>{part.slice(1, -1)}</em> : part,
+  );
+}
 
 export default function Home() {
   const [section, setSection] = useState<Section>("feed");
@@ -220,10 +227,15 @@ export default function Home() {
     return true;
   }
 
-  function enterChat(character: Character, cfg?: PairConfig) {
+  async function enterChat(character: Character, cfg?: PairConfig) {
     if (!requireTelegram() || !addPair(character, cfg)) return;
-    setChats((current) => current[character.id] ? current : { ...current, [character.id]: { characterId: character.id, updatedAt: Date.now(), messages: [{ id: uid(), role: "assistant", content: character.opening, createdAt: Date.now() }] } });
+    const scenarioIndex = (cfg ?? draftConfig).scenario;
     setDetailId(null); setActiveId(character.id);
+    if (chats[character.id]) return;
+    // Server-side in-character opener for the chosen scenario; fall back to the static greeting.
+    const result = await callApi<{ opener?: string }>("opener", { characterId: character.id, scenario: scenarioIndex });
+    const content = result.ok && result.data.opener ? result.data.opener : character.opening;
+    setChats((current) => current[character.id] ? current : { ...current, [character.id]: { characterId: character.id, updatedAt: Date.now(), messages: [{ id: uid(), role: "assistant", content, createdAt: Date.now() }] } });
   }
 
   async function submit(event: FormEvent) {
@@ -1171,7 +1183,7 @@ function ChatView({ character, chat, typing, message, remaining, onMessage, onSu
       </header>
       <div className="message-list" ref={listRef}>
         {chat?.messages.map((item) => (
-          <div key={item.id} className={`message ${item.role === "user" ? "mine" : "theirs"}`}>{item.content}</div>
+          <div key={item.id} className={`message ${item.role === "user" ? "mine" : "theirs"}`}>{renderMessage(item.content)}</div>
         ))}
         {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
         {remaining !== Infinity && remaining <= 5 && remaining > 0 && <p className="limit-note">Осталось {remaining} сообщений</p>}
