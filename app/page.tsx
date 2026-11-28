@@ -39,6 +39,7 @@ type TelegramWebApp = {
   contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
   onEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
   offEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
+  close?: () => void;
   openInvoice?: (url: string, callback: (status: "paid" | "cancelled" | "failed" | "pending") => void) => void;
   HapticFeedback?: { impactOccurred?: (style: "light" | "medium") => void; notificationOccurred?: (type: "success" | "error") => void };
 };
@@ -47,6 +48,7 @@ declare global { interface Window { Telegram?: { WebApp?: TelegramWebApp } } }
 
 const STORE_KEY = "tvoyaaibot:product:v5";
 const GUEST_NOTICE = "Откройте приложение в Telegram, чтобы начать общение";
+const AGE_KEY = "tvoya:age_ok";
 const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
 const today = () => new Date().toISOString().slice(0, 10);
@@ -69,6 +71,13 @@ async function callApi<T = object>(path: string, body: Record<string, unknown> =
     return { ok: false, status: 0, data: { code: "network", error: "Нет соединения" } as ApiResult<T>["data"] };
   }
 }
+const dayOfYear = () => { const now = new Date(); return Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86400000); };
+const TYPE_PRIORITY = ["Доминантная", "Покорная", "Милфа", "Суккуб", "Страстная", "Яндере", "Кэтгёрл", "Гяру", "Вампир", "Эльф", "Onee-сан", "Фембой"];
+const orderedTypes: string[] = [...TYPE_PRIORITY, ...TYPE_OPTIONS.filter((type) => !TYPE_PRIORITY.includes(type))];
+const popularTop = [...characters].sort((a, b) => b.chats - a.chats).slice(0, 5);
+const featuredList = (() => { const shift = dayOfYear() % popularTop.length; return [...popularTop.slice(shift), ...popularTop.slice(0, shift)]; })();
+const onlineList = (() => { const n = characters.length; const day = dayOfYear(); return characters.map((c, i) => ({ c, k: (i * 7 + day * 3) % n })).sort((a, b) => a.k - b.k).slice(0, 10).map((x) => x.c); })();
+const onlineIds = new Set(onlineList.map((c) => c.id));
 const fmt = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}K` : `${value}`;
 const scenarioOptions = (character: Character): { title: string; icon: IconId }[] => [
   { title: character.scenario, icon: "sparkle" },
@@ -101,6 +110,7 @@ export default function Home() {
   const [user, setUser] = useState<TelegramUser>({ first_name: "Гость" });
   const [guest, setGuest] = useState(false);
   const [adultOpen, setAdultOpen] = useState(false);
+  const [ageState, setAgeState] = useState<"pending" | "ask" | "denied" | "ok">("pending");
   const listRef = useRef<HTMLDivElement>(null);
 
   const active = activeId ? characterById[activeId] : undefined;
@@ -149,7 +159,14 @@ export default function Home() {
       webApp?.ready?.(); webApp?.expand?.(); applySafeArea();
       if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
       webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
-      if (webApp?.initData) { setGuest(false); void refreshMe(); } else setGuest(true);
+      if (webApp?.initData) {
+        setGuest(false);
+        void refreshMe().then((me) => {
+          let ageOk = false;
+          try { ageOk = localStorage.getItem(AGE_KEY) === "1"; } catch { /* storage unavailable */ }
+          if (me && ageOk && !me.adult_confirmed) void callApi("adult/confirm").then(() => refreshMe());
+        });
+      } else setGuest(true);
     };
     connectTelegram();
     try {
@@ -159,6 +176,7 @@ export default function Home() {
       if (stored) setApp((current) => ({ ...current, pairs: stored.pairs || [], configs: stored.configs || {}, settings: { ...current.settings, ...stored.settings } }));
       setChats(storedChats); setFavorites(new Set(storedFavorites));
     } catch { /* Device-local data can safely reset. */ }
+    try { setAgeState(localStorage.getItem(AGE_KEY) === "1" ? "ok" : "ask"); } catch { setAgeState("ask"); }
     setHydrated(true);
     return () => { cancelled = true; webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -182,18 +200,18 @@ export default function Home() {
   const toast = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3500); };
   const toggleFavorite = (id: string) => setFavorites((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; });
 
-  function addPair(character: Character): boolean {
+  function addPair(character: Character, cfg: PairConfig = draftConfig): boolean {
     if (!app.pairs.includes(character.id) && app.pairs.length >= planById[effectivePlan].characterLimit) {
       toast("Лимит пар на вашем тарифе исчерпан"); setDetailId(null); go("plans"); return false;
     }
-    setApp((current) => ({ ...current, pairs: current.pairs.includes(character.id) ? current.pairs : [...current.pairs, character.id], configs: { ...current.configs, [character.id]: draftConfig } }));
+    setApp((current) => ({ ...current, pairs: current.pairs.includes(character.id) ? current.pairs : [...current.pairs, character.id], configs: { ...current.configs, [character.id]: cfg } }));
     window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
     toast(`${character.name} добавлена в пары`);
     return true;
   }
 
-  function enterChat(character: Character) {
-    if (!requireTelegram() || !addPair(character)) return;
+  function enterChat(character: Character, cfg?: PairConfig) {
+    if (!requireTelegram() || !addPair(character, cfg)) return;
     setChats((current) => current[character.id] ? current : { ...current, [character.id]: { characterId: character.id, updatedAt: Date.now(), messages: [{ id: uid(), role: "assistant", content: character.opening, createdAt: Date.now() }] } });
     setDetailId(null); setActiveId(character.id);
   }
@@ -232,6 +250,16 @@ export default function Home() {
       else toast(result.data.error || "Не удалось получить ответ");
     }
     setTyping(false);
+  }
+
+  function ageYes() {
+    try { localStorage.setItem(AGE_KEY, "1"); } catch { /* storage unavailable */ }
+    setAgeState("ok");
+    if (window.Telegram?.WebApp?.initData) void callApi("adult/confirm").then(() => refreshMe());
+  }
+  function ageNo() {
+    setAgeState("denied");
+    window.setTimeout(() => window.Telegram?.WebApp?.close?.(), 1500);
   }
 
   async function confirmAdult() {
@@ -370,6 +398,10 @@ export default function Home() {
           toggleFavorite={toggleFavorite}
           goPlans={() => go("plans")}
           guest={guest}
+          selectedTypes={selectedTypes}
+          onToggleType={(type) => setSelectedTypes((value) => { const next = new Set(value); next.has(type) ? next.delete(type) : next.add(type); return next; })}
+          onClearTypes={() => setSelectedTypes(new Set())}
+          onReply={(character) => enterChat(character, app.configs[character.id] || defaultConfig())}
         />
       )}
       {section === "pairs" && (
@@ -477,6 +509,7 @@ export default function Home() {
           onClose={() => setFilterOpen(false)}
         />
       )}
+      {ageState !== "ok" && <AgeGate state={ageState} onYes={ageYes} onNo={ageNo} onBack={() => setAgeState("ask")} />}
     </main>
   );
 }
@@ -507,10 +540,11 @@ function ResourceDock({ coins, messages, photos, voices, videos, onCoins }: { co
   );
 }
 
-function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest }: {
+function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest, selectedTypes, onToggleType, onClearTypes, onReply }: {
   filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; filterCount: number; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
   openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goPlans: () => void; guest: boolean;
+  selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearTypes: () => void; onReply: (c: Character) => void;
 }) {
   const tabs: { id: CategoryFilter; label: string }[] = [
     { id: "all", label: "Все" },
@@ -520,23 +554,40 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
   ];
   return (
     <section className="screen feed-screen">
-      <div className="greeting">
-        <h1>Найдите свою пару</h1>
-        <p>{filtered.length} собеседников готовы к разговору</p>
-      </div>
       {guest && <p className="plan-note" role="status">{GUEST_NOTICE}</p>}
+      <FeaturedHero onOpen={openDetail} onReply={onReply} />
       <button className="offer-link" onClick={goPlans}>
         <span>Premium со скидкой — только 24 часа</span>
         <AppIcon id="chevronRight" size={16} />
       </button>
-      <div className="segmented" role="tablist">
+      <section className="online-block" aria-label="Сейчас онлайн">
+        <h2 className="row-title">Сейчас онлайн</h2>
+        <div className="online-row">
+          {onlineList.map((character) => (
+            <button key={character.id} className="online-item" onClick={() => openDetail(character)} aria-label={`${character.name}, онлайн. Открыть профиль`}>
+              <span className="online-avatar">
+                <img src={character.image} alt="" />
+                <i className="online-dot" />
+              </span>
+              <span>{character.name}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="tag-row" role="group" aria-label="Быстрые фильтры по типажу">
+        <button className={selectedTypes.size ? "chip" : "chip active"} aria-pressed={!selectedTypes.size} onClick={onClearTypes}>Все</button>
+        {orderedTypes.map((type) => (
+          <button key={type} className={selectedTypes.has(type) ? "chip active" : "chip"} aria-pressed={selectedTypes.has(type)} onClick={() => onToggleType(type)}>{type}</button>
+        ))}
+      </div>
+      <div className="segmented light" role="tablist">
         {tabs.map((item) => (
           <button key={item.id} role="tab" aria-selected={category === item.id} className={category === item.id ? "active" : ""} onClick={() => setCategory(item.id)}>
             {item.label}
           </button>
         ))}
       </div>
-      <div className="catalog-actions">
+      <div className="catalog-actions light">
         <div className="segmented compact">
           <button className={sort === "popular" ? "active" : ""} onClick={() => setSort("popular")}>Популярные</button>
           <button className={sort === "new" ? "active" : ""} onClick={() => setSort("new")}>Новые</button>
@@ -558,24 +609,93 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
           </button>
         </div>
       )}
+      <div className="section-head">
+        <h2>Все собеседницы</h2>
+        <span>{filtered.length}</span>
+      </div>
       <div className="character-grid">
         {filtered.map((character, index) => (
-          <CharacterCard key={character.id} index={index} character={character} favorite={favorites.has(character.id)} onFavorite={() => toggleFavorite(character.id)} onOpen={() => openDetail(character)} />
+          <CharacterCard key={character.id} index={index} online={onlineIds.has(character.id)} character={character} favorite={favorites.has(character.id)} onFavorite={() => toggleFavorite(character.id)} onOpen={() => openDetail(character)} />
         ))}
       </div>
     </section>
   );
 }
 
-function CharacterCard({ character, index, favorite, onFavorite, onOpen }: { character: Character; index: number; favorite: boolean; onFavorite: () => void; onOpen: () => void }) {
+function FeaturedHero({ onOpen, onReply }: { onOpen: (c: Character) => void; onReply: (c: Character) => void }) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [page, setPage] = useState(0);
+  const go = (index: number) => { const el = trackRef.current; if (el) el.scrollTo({ left: index * el.clientWidth, behavior: "smooth" }); };
+  return (
+    <section className="hero-feed" aria-label="Выбор дня">
+      <div className="hero-track" ref={trackRef} onScroll={(event) => { const el = event.currentTarget; setPage(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); }}>
+        {featuredList.map((character, index) => (
+          <article className="hero-slide" key={character.id} aria-label={`${character.name}, ${character.age}`}>
+            <Image src={character.image} alt="" fill sizes="(max-width: 520px) 100vw, 520px" priority={index === 0} />
+            <button className="hero-cover" aria-label={`Открыть профиль: ${character.name}`} onClick={() => onOpen(character)} />
+            <div className="photo-shade hero-shade" />
+            <span className="hero-label">Выбор дня</span>
+            <div className="hero-copy">
+              <h2>{character.name}, {character.age}</h2>
+              <p>{character.teaser}</p>
+              <button className="primary" onClick={() => onReply(character)}>{character.gender === "male" ? "Ответить ему" : "Ответить ей"}</button>
+            </div>
+          </article>
+        ))}
+      </div>
+      <div className="hero-dots">
+        {featuredList.map((character, index) => (
+          <button key={character.id} className={index === page ? "active" : ""} aria-label={`Показать: ${character.name}`} aria-current={index === page ? "true" : undefined} onClick={() => go(index)} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AgeGate({ state, onYes, onNo, onBack }: { state: "pending" | "ask" | "denied" | "ok"; onYes: () => void; onNo: () => void; onBack: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { ref.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [state]);
+  const trap = (event: React.KeyboardEvent) => {
+    if (event.key !== "Tab") return;
+    const buttons = ref.current?.querySelectorAll<HTMLButtonElement>("button");
+    if (!buttons?.length) return;
+    const first = buttons[0], last = buttons[buttons.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  };
+  return (
+    <div className="age-gate" role="dialog" aria-modal="true" aria-label="Подтверждение возраста" onKeyDown={trap} ref={ref}>
+      <img className="age-bg" src="/bella.png" alt="" />
+      <div className="age-dim" />
+      {state === "ask" && (
+        <section className="age-panel">
+          <span className="age-mark">18+</span>
+          <h1>Только для взрослых</h1>
+          <p>Здесь откровенное общение с AI-персонажами. Все персонажи вымышлены и совершеннолетние. Подтвердите, что вам есть 18 лет.</p>
+          <button className="primary" onClick={onYes}>Да, мне есть 18</button>
+          <button className="secondary" onClick={onNo}>Нет, мне нет 18</button>
+        </section>
+      )}
+      {state === "denied" && (
+        <section className="age-panel">
+          <span className="age-mark">18+</span>
+          <h1>Доступ только для совершеннолетних</h1>
+          <button className="secondary" onClick={onBack}>Я ошибся с ответом</button>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function CharacterCard({ character, index, online, favorite, onFavorite, onOpen }: { character: Character; index: number; online: boolean; favorite: boolean; onFavorite: () => void; onOpen: () => void }) {
   return (
     <article className="character-card" style={stagger(index)}>
       <button className="card-open" onClick={onOpen}>
         <Image src={character.image} alt={`${character.name}, ${character.age}`} fill sizes="250px" />
         <div className="photo-shade" />
         <div className="card-copy">
-          <h2>{character.name}, {character.age}</h2>
-          <p>{character.subtitle}</p>
+          <h2>{character.name}, {character.age}{online && <i className="online-dot" role="img" aria-label="онлайн" />}</h2>
+          <p>{character.teaser}</p>
           <small>
             <AppIcon id="heart" size={12} /> {fmt(character.likes)}
             <AppIcon id="message" size={12} /> {fmt(character.chats)}
@@ -890,6 +1010,17 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
           </span>
         </div>
         <div className="sheet-body">
+          <h3>Фото</h3>
+          <div className="photo-tiles">
+            {(["top", "center", "bottom"] as const).map((pos) => matureOpen ? (
+              <div key={pos} className="photo-tile open"><img src={character.image} alt={`${character.name}, фото`} style={{ objectPosition: pos }} /></div>
+            ) : (
+              <button key={pos} className="photo-tile" aria-label="Фото откроется на Premium. Перейти к тарифам" onClick={onPlans}>
+                <img src={character.image} alt="" style={{ objectPosition: pos }} />
+                <span><AppIcon id="lock" size={18} /><small>Откроется на Premium</small></span>
+              </button>
+            ))}
+          </div>
           <h3>История</h3>
           <p className="story">{character.description} {character.scenario}</p>
           <h3>Черты характера</h3>

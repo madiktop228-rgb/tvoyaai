@@ -162,7 +162,7 @@ svg {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: rgba(15, 15, 17, 0.92);
+  background: rgba(15, 15, 17, 0.97);
   border-bottom: 1px solid var(--line);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -1968,6 +1968,7 @@ progress::-moz-progress-bar {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .age-panel { animation-name: fade-in; }
   *,
   *::before,
   *::after {
@@ -2072,3 +2073,175 @@ progress::-moz-progress-bar {
     grid-column: 1 / -1;
   }
 }
+
+/* ---------- Age gate ---------- */
+.age-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  padding: 20px;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  animation: fade-in 200ms var(--ease-out) both;
+}
+.age-bg {
+  position: absolute;
+  inset: -40px;
+  width: calc(100% + 80px);
+  height: calc(100% + 80px);
+  object-fit: cover;
+  object-position: top;
+  filter: blur(20px) saturate(1.1);
+}
+.age-dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 10, 12, 0.5);
+}
+.age-panel {
+  position: relative;
+  width: min(100%, 360px);
+  padding: 24px 20px;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-xl);
+  animation: age-in 200ms var(--ease-out) both;
+}
+@keyframes age-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.age-panel h1 { margin: 0; font-family: var(--font-serif); font-weight: 500; font-size: 24px; line-height: 1.15; letter-spacing: -0.01em; }
+.age-panel p { margin: 0 0 4px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.age-panel button { width: 100%; }
+.age-mark {
+  min-width: 48px;
+  height: 28px;
+  padding: 0 10px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--rose);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ---------- Home: hero, online, tags ---------- */
+.hero-feed { display: grid; gap: 10px; }
+.hero-track {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  border-radius: var(--r-lg);
+}
+.hero-track::-webkit-scrollbar { display: none; }
+.hero-slide {
+  position: relative;
+  flex: 0 0 100%;
+  height: min(62vh, 520px);
+  overflow: hidden;
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+.hero-slide img { object-fit: cover; object-position: top; }
+.hero-cover { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero-shade { background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.45) 40%, rgba(0, 0, 0, 0) 68%); }
+.hero-label {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  padding: 4px 8px;
+  color: var(--muted);
+  background: rgba(15, 15, 17, 0.6);
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.hero-copy {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+.hero-copy h2 { margin: 0; color: #fff; font-family: var(--font-serif); font-weight: 500; font-size: 28px; line-height: 1.15; letter-spacing: -0.01em; }
+.hero-copy p { margin: 0; color: rgba(255, 255, 255, 0.88); font-size: 15px; line-height: 1.4; font-style: italic; }
+.hero-copy .primary { margin-top: 4px; width: 100%; pointer-events: auto; }
+.hero-dots { display: flex; justify-content: center; gap: 4px; }
+.hero-dots button { position: relative; width: 24px; height: 24px; }
+.hero-dots button::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  width: 6px;
+  height: 6px;
+  background: var(--faint);
+  border-radius: 999px;
+  transition: background-color 160ms;
+}
+.hero-dots button.active::after { background: var(--text); }
+
+.row-title, .section-head h2 { margin: 0; font-family: var(--font-serif); font-weight: 500; letter-spacing: -0.01em; }
+.row-title { font-size: 15px; color: var(--muted); font-family: inherit; margin-bottom: 8px; }
+.online-block { min-width: 0; }
+.online-row, .tag-row {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.online-row::-webkit-scrollbar, .tag-row::-webkit-scrollbar { display: none; }
+.tag-row { gap: 8px; }
+.tag-row .chip { flex: none; white-space: nowrap; }
+.online-item { flex: none; width: 64px; display: grid; gap: 4px; justify-items: center; color: var(--muted); font-size: 12px; line-height: 1.3; }
+.online-item > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-avatar { position: relative; width: 64px; height: 64px; }
+.online-avatar img { width: 100%; height: 100%; object-fit: cover; object-position: top; border-radius: 999px; border: 1px solid var(--line-2); }
+.online-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  background: var(--ok);
+  border: 1.5px solid var(--bg);
+  border-radius: 999px;
+}
+.online-avatar .online-dot { position: absolute; right: 2px; bottom: 2px; width: 12px; height: 12px; }
+.card-copy h2 .online-dot { margin-left: 6px; vertical-align: middle; border-color: rgba(0, 0, 0, 0.5); }
+.section-head { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
+.section-head h2 { font-size: 20px; }
+.section-head span { color: var(--faint); font-size: 13px; font-variant-numeric: tabular-nums; }
+.segmented.light { background: transparent; border-color: transparent; padding: 0; }
+.segmented.light button { min-height: 32px; font-size: 12px; }
+.catalog-actions.light .tool-button { background: transparent; border-color: transparent; color: var(--muted); }
+
+/* ---------- Sheet photo teasers ---------- */
+.photo-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.photo-tile { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--surface); }
+.photo-tile img { width: 100%; height: 100%; object-fit: cover; }
+button.photo-tile img { filter: blur(9px) saturate(1.15); transform: scale(1.12); }
+.photo-tile > span {
+  position: absolute;
+  inset: 0;
+  padding: 8px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  color: #fff;
+  background: rgba(10, 10, 12, 0.22);
+  text-align: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.photo-tile small { font-size: 11px; line-height: 1.25; }
