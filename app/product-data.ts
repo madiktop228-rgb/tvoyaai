@@ -44,7 +44,7 @@ export const plans: Plan[] = [
   {
     id: "vip", name: "VIP", icon: "star", monthlyStars: 399, yearlyStars: 3999,
     messageLimit: 9999, photoLimit: 40, voiceLimit: 30, videoLimit: 4, characterLimit: 16, memoryFacts: 25,
-    features: ["Gemini 3.1 Flash Lite", "Instant-режим Grok 4.1 Fast", "40 фото и 30 голосовых", "16 пар и глубокая память"],
+    features: ["GLM 5.3 Flash", "Instant-режим Grok 4.3", "40 фото и 30 голосовых", "16 пар и глубокая память"],
   },
   {
     id: "elite", name: "Elite", icon: "crown", monthlyStars: 699, yearlyStars: 6999,
@@ -62,9 +62,9 @@ export const plans: Plan[] = [
 export const planById = Object.fromEntries(plans.map((plan) => [plan.id, plan])) as Record<PlanId, Plan>;
 
 export const models: { id: ModelId; name: string; note: string; icon: IconId; required: PlanId }[] = [
-  { id: "qwen", name: "Qwen3 235B MoE", note: "Сбалансированный диалог", icon: "sparkle", required: "free" },
-  { id: "gemini", name: "Gemini 3.1 Flash Lite", note: "Быстрый и живой ответ", icon: "wand", required: "vip" },
-  { id: "grok", name: "Grok 4.1 Fast", note: "Instant-режим", icon: "bolt", required: "vip" },
+  { id: "qwen", name: "DeepSeek V4.1 Flash", note: "Сбалансированный диалог", icon: "sparkle", required: "free" },
+  { id: "gemini", name: "GLM 5.3 Flash", note: "Быстрый и живой ответ", icon: "wand", required: "vip" },
+  { id: "grok", name: "Grok 4.3", note: "Instant-режим", icon: "bolt", required: "vip" },
   { id: "aion", name: "Aion 2.0 Roleplay", note: "Глубокая ролевая сцена", icon: "film", required: "elite" },
 ];
 
