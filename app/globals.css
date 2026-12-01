@@ -688,7 +688,7 @@ button:disabled:active {
 .card-copy p {
   margin: 0;
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   color: rgba(255, 255, 255, 0.82);
@@ -2277,3 +2277,41 @@ button.photo-tile img { filter: blur(9px) saturate(1.15); transform: scale(1.12)
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
 .photo-tile small { font-size: 11px; line-height: 1.25; }
+
+/* ---------- Stories (character sheet) ---------- */
+.story-list { display: grid; gap: 10px; }
+.story-card { padding: 14px; display: grid; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.story-card h4 { margin: 0; font-family: var(--font-serif); font-weight: 500; font-size: 17px; letter-spacing: -0.01em; }
+.story-card p { margin: 0; }
+.story-role { color: var(--text); font-size: 14px; }
+.story-place { color: var(--muted); font-size: 13px; }
+.story-setup { color: var(--text); font-size: 14px; line-height: 1.5; }
+.mode-chip { justify-self: start; padding: 2px 8px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12px; line-height: 1.5; }
+.mode-chip.roleplay { color: var(--rose); border-color: var(--line-2); }
+.peek-toggle { justify-self: start; min-height: 32px; display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
+.peek-toggle svg { transition: transform 160ms var(--ease-out); }
+.peek-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.story-opener { display: grid; gap: 6px; justify-items: start; }
+.story-opener .message { max-width: 100%; margin: 0; font-size: 14px; animation: none; }
+.story-card .primary { margin-top: 4px; width: 100%; }
+
+/* ---------- Home inbox ---------- */
+.inbox-block { min-width: 0; display: grid; gap: 4px; }
+.inbox-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.inbox-head h2 { margin: 0; font-family: var(--font-serif); font-weight: 500; font-size: 19px; letter-spacing: -0.01em; line-height: 1.25; }
+.link-button { flex: none; min-height: 32px; color: var(--muted); font-size: 13px; }
+.inbox-list { margin: 0; padding: 0; list-style: none; }
+.inbox-list li { animation: item-in 220ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 30ms); }
+.inbox-list li + li { border-top: 1px solid var(--line); }
+.inbox-row { width: 100%; padding: 10px 0; display: flex; align-items: center; gap: 12px; color: var(--text); text-align: left; transition: transform 160ms var(--ease-out), background-color 160ms; }
+.inbox-row:active { transform: scale(0.99); }
+.inbox-row img { width: 48px; height: 48px; flex: none; object-fit: cover; object-position: top; border-radius: 999px; border: 1px solid var(--line-2); }
+.inbox-text { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.inbox-text b { font-weight: 600; font-size: 15px; }
+.inbox-text > span { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-meta { flex: none; min-width: 40px; display: grid; gap: 6px; justify-items: end; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.unread-dot { width: 10px; height: 10px; background: var(--rose); border-radius: 999px; }
+.chat-person small.chat-mode { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) {
+  .inbox-list li, .inbox-row, .peek-toggle svg { animation: none; transition: none; }
+}

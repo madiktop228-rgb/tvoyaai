@@ -4,6 +4,7 @@ import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppIcon, CoinIcon, StarIcon, type IconId } from "./icons";
+import { hooks, stories, type Story } from "./stories";
 import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characterById, characters } from "./characters";
 import {
   BillingPeriod, ModelId, PlanId, RelationshipTone, ResponseStyleId, ShopCategory,
@@ -13,9 +14,9 @@ import {
 type Section = "feed" | "pairs" | "shop" | "tasks" | "plans" | "profile";
 type CategoryFilter = "all" | CharacterCategory;
 type Message = { id: string; role: "user" | "assistant"; content: string; createdAt: number };
-type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number };
+type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number; storyId?: string };
 type ChatMap = Record<string, ChatRecord>;
-type PairConfig = { scenario: number; tone: RelationshipTone; model: ModelId; style: ResponseStyleId };
+type PairConfig = { scenario: number; storyId?: string; tone: RelationshipTone; model: ModelId; style: ResponseStyleId };
 type PairMap = Record<string, PairConfig>;
 type Usage = { date: string; messages: number; photos: number; voices: number; videos: number };
 type AppState = {
@@ -88,11 +89,26 @@ const featuredList = (() => { const shift = dayOfYear() % popularTop.length; ret
 const onlineList = (() => { const n = characters.length; const day = dayOfYear(); return characters.map((c, i) => ({ c, k: (i * 7 + day * 3) % n })).sort((a, b) => a.k - b.k).slice(0, 10).map((x) => x.c); })();
 const onlineIds = new Set(onlineList.map((c) => c.id));
 const fmt = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}K` : `${value}`;
-const scenarioOptions = (character: Character): { title: string; icon: IconId }[] => [
-  { title: character.scenario, icon: "sparkle" },
-  { title: `Случайная встреча с ${character.nameInstrumental}`, icon: "sun" },
-  { title: `Поздний разговор наедине`, icon: "moon" },
-];
+/** Story chosen in a pair config. Old localStorage pairs only have a scenario index, so fall back to it. */
+const storyOf = (character: Character, config?: Pick<PairConfig, "scenario" | "storyId">): Story | undefined => {
+  const list = stories[character.id] || [];
+  return list.find((item) => item.id === config?.storyId) ?? list[config?.scenario ?? 0] ?? list[0];
+};
+const MODE_LABEL: Record<Story["mode"], string> = { chat: "Переписка", roleplay: "Ролевая" };
+const pad2 = (value: number) => String(value).padStart(2, "0");
+const clock = (date: Date) => `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+/** One short line of a chat-mode opener, for the inbox preview. */
+const previewLine = (opener: string) => { const lines = opener.split("\n").map((line) => line.trim()).filter(Boolean); return lines.find((line) => line.length >= 14) ?? lines[0] ?? ""; };
+const INBOX_AGES = [2, 5, 13, 26, 41, 68, 95]; // minutes ago, newest first
+type InboxItem = { character: Character; story: Story; minutes: number };
+const inboxItems = (): InboxItem[] => {
+  const day = dayOfYear();
+  return INBOX_AGES.map((minutes, index) => {
+    const character = characters[(day * 5 + index * 7 + 3) % characters.length]; // 7 and 5 are coprime with 24: no repeats
+    const chatStories = (stories[character.id] || []).filter((item) => item.mode === "chat");
+    return { character, story: chatStories[(day + index) % chatStories.length], minutes };
+  }).filter((item) => item.story);
+};
 
 /** Render *действия* from the model as italics; everything else stays plain text. */
 function renderMessage(text: string) {
@@ -229,13 +245,17 @@ export default function Home() {
 
   async function enterChat(character: Character, cfg?: PairConfig) {
     if (!requireTelegram() || !addPair(character, cfg)) return;
-    const scenarioIndex = (cfg ?? draftConfig).scenario;
+    const picked = cfg ?? draftConfig;
+    const story = storyOf(character, picked);
     setDetailId(null); setActiveId(character.id);
-    if (chats[character.id]) return;
-    // Server-side in-character opener for the chosen scenario; fall back to the static greeting.
-    const result = await callApi<{ opener?: string }>("opener", { characterId: character.id, scenario: scenarioIndex });
-    const content = result.ok && result.data.opener ? result.data.opener : character.opening;
-    setChats((current) => current[character.id] ? current : { ...current, [character.id]: { characterId: character.id, updatedAt: Date.now(), messages: [{ id: uid(), role: "assistant", content, createdAt: Date.now() }] } });
+    const existing = chats[character.id];
+    if (existing?.messages.length && (!picked.storyId || !story || existing.storyId === story.id)) return;
+    // Server-side in-character opener for the chosen story; fall back to the bundled text.
+    const result = await callApi<{ opener?: string }>("opener", { characterId: character.id, storyId: story?.id });
+    const content = result.ok && result.data.opener ? result.data.opener : story?.opener ?? character.opening;
+    const opener: Message = { id: uid(), role: "assistant", content, createdAt: Date.now() };
+    // A different story on an existing chat continues it: she just writes again.
+    setChats((current) => ({ ...current, [character.id]: { characterId: character.id, storyId: story?.id, updatedAt: Date.now(), messages: [...(current[character.id]?.messages || []), opener] } }));
   }
 
   async function submit(event: FormEvent) {
@@ -246,19 +266,19 @@ export default function Home() {
     const text = message.trim();
     const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now() };
     const messages = [...(activeChat?.messages || []), mine];
-    setChats((current) => ({ ...current, [active.id]: { characterId: active.id, messages, updatedAt: Date.now() } }));
+    setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, messages, updatedAt: Date.now() } }));
     setMessage(""); setTyping(true);
     const wait = new Promise((resolve) => window.setTimeout(resolve, 900 + Math.random() * 900));
     const config = app.configs[active.id] || defaultConfig();
     const result = await callApi<{ reply?: string; usage?: Me["usage"]; message_pack?: number }>("chat", {
       characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
-      scenario: scenarioOptions(active)[config.scenario]?.title,
+      storyId: storyOf(active, config)?.id, scenario: active.scenario,
       messages: messages.map(({ role, content }) => ({ role, content })),
     });
     if (result.ok && result.data.reply) {
       await wait;
       const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now() };
-      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
+      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
       const usage = result.data.usage;
       if (usage) setApp((current) => ({ ...current, messageLimit: usage.messages_limit, messagePack: result.data.message_pack ?? current.messagePack, usage: { ...current.usage, date: usage.date, messages: usage.messages_used }, messagesTotal: current.messagesTotal + 1 }));
     } else {
@@ -430,6 +450,7 @@ export default function Home() {
           onToggleType={(type) => setSelectedTypes((value) => { const next = new Set(value); next.has(type) ? next.delete(type) : next.add(type); return next; })}
           onClearTypes={() => setSelectedTypes(new Set())}
           onReply={(character) => enterChat(character, app.configs[character.id] || defaultConfig())}
+          onStory={(character, story) => enterChat(character, { ...(app.configs[character.id] || defaultConfig()), storyId: story.id, scenario: Math.max(0, (stories[character.id] || []).indexOf(story)) })}
         />
       )}
       {section === "pairs" && (
@@ -487,12 +508,14 @@ export default function Home() {
           onClose={() => setDetailId(null)}
           onPair={() => addPair(detail)}
           onChat={() => enterChat(detail)}
+          onStart={(story) => enterChat(detail, { ...draftConfig, storyId: story.id, scenario: Math.max(0, (stories[detail.id] || []).indexOf(story)) })}
           onPlans={() => { setDetailId(null); go("plans"); }}
         />
       )}
       {active && (
         <ChatView
           character={active}
+          story={(stories[active.id] || []).find((item) => item.id === activeChat?.storyId) ?? storyOf(active, app.configs[active.id])}
           chat={activeChat}
           typing={typing}
           message={message}
@@ -568,11 +591,11 @@ function ResourceDock({ coins, messages, photos, voices, videos, onCoins }: { co
   );
 }
 
-function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest, selectedTypes, onToggleType, onClearTypes, onReply }: {
+function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest, selectedTypes, onToggleType, onClearTypes, onReply, onStory }: {
   filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; filterCount: number; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
   openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goPlans: () => void; guest: boolean;
-  selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearTypes: () => void; onReply: (c: Character) => void;
+  selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearTypes: () => void; onReply: (c: Character) => void; onStory: (c: Character, story: Story) => void;
 }) {
   const tabs: { id: CategoryFilter; label: string }[] = [
     { id: "all", label: "Все" },
@@ -584,6 +607,7 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
     <section className="screen feed-screen">
       {guest && <p className="plan-note" role="status">{GUEST_NOTICE}</p>}
       <FeaturedHero onOpen={openDetail} onReply={onReply} />
+      <InboxBlock onOpen={onStory} />
       <button className="offer-link" onClick={goPlans}>
         <span>Premium со скидкой — только 24 часа</span>
         <AppIcon id="chevronRight" size={16} />
@@ -641,11 +665,43 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
         <h2>Все собеседницы</h2>
         <span>{filtered.length}</span>
       </div>
-      <div className="character-grid">
+      <div className="character-grid" id="all-characters">
         {filtered.map((character, index) => (
           <CharacterCard key={character.id} index={index} online={onlineIds.has(character.id)} character={character} favorite={favorites.has(character.id)} onFavorite={() => toggleFavorite(character.id)} onOpen={() => openDetail(character)} />
         ))}
       </div>
+    </section>
+  );
+}
+
+function InboxBlock({ onOpen }: { onOpen: (c: Character, story: Story) => void }) {
+  const [now, setNow] = useState<Date | null>(null);
+  useEffect(() => { setNow(new Date()); }, []); // client only: avoids a server/client clock mismatch on hydration
+  const items = useMemo(inboxItems, []);
+  if (!items.length) return null;
+  return (
+    <section className="inbox-block" aria-label="Непрочитанные">
+      <div className="inbox-head">
+        <h2>{items.length} непрочитанных — и все тебе</h2>
+        <button className="link-button" onClick={() => document.getElementById("all-characters")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Показать всех</button>
+      </div>
+      <ul className="inbox-list">
+        {items.map(({ character, story, minutes }, index) => (
+          <li key={character.id} style={stagger(index)}>
+            <button className="inbox-row" onClick={() => onOpen(character, story)} aria-label={`${character.name}: ${previewLine(story.opener)}. Непрочитанное сообщение`}>
+              <img src={character.image} alt="" />
+              <span className="inbox-text">
+                <b>{character.name}</b>
+                <span>{previewLine(story.opener)}</span>
+              </span>
+              <span className="inbox-meta">
+                <time>{now ? clock(new Date(now.getTime() - minutes * 60000)) : "\u00a0"}</time>
+                <i className="unread-dot" aria-hidden="true" />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -665,7 +721,7 @@ function FeaturedHero({ onOpen, onReply }: { onOpen: (c: Character) => void; onR
             <span className="hero-label">Выбор дня</span>
             <div className="hero-copy">
               <h2>{character.name}, {character.age}</h2>
-              <p>{character.teaser}</p>
+              <p>{hooks[character.id]}</p>
               <button className="primary" onClick={() => onReply(character)}>{character.gender === "male" ? "Ответить ему" : "Ответить ей"}</button>
             </div>
           </article>
@@ -723,7 +779,7 @@ function CharacterCard({ character, index, online, favorite, onFavorite, onOpen 
         <div className="photo-shade" />
         <div className="card-copy">
           <h2>{character.name}, {character.age}{online && <i className="online-dot" role="img" aria-label="онлайн" />}</h2>
-          <p>{character.teaser}</p>
+          <p>{hooks[character.id]}</p>
           <small>
             <AppIcon id="heart" size={12} /> {fmt(character.likes)}
             <AppIcon id="message" size={12} /> {fmt(character.chats)}
@@ -1059,8 +1115,9 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
   );
 }
 
-function CharacterSheet({ character, currentPlan, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onPlans }: { character: Character; currentPlan: PlanId; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onPlans: () => void }) {
-  const scenarios = scenarioOptions(character);
+function CharacterSheet({ character, currentPlan, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onPlans }: { character: Character; currentPlan: PlanId; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onPlans: () => void }) {
+  const storyList = stories[character.id] || [];
+  const [peekId, setPeekId] = useState<string | null>(null);
   const photosOpen = hasPlan(currentPlan, "premium");
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={character.name}>
@@ -1075,7 +1132,7 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
           </button>
           <span>
             <h1>{character.name}, {character.age}</h1>
-            <p>{character.subtitle}</p>
+            <p>{character.subtitle} · {fmt(character.chats)} чатов</p>
           </span>
         </div>
         <div className="sheet-body">
@@ -1094,16 +1151,31 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
           <p className="story">{character.description} {character.scenario}</p>
           <h3>Черты характера</h3>
           <div className="chip-row">{character.types.map((type) => <span className="chip static" key={type}>{type}</span>)}</div>
-          <h3>Начало истории</h3>
-          <p className="hint">Выбери, как начнётся ваша история</p>
-          <div className="scenario-list">
-            {scenarios.map((item, index) => (
-              <button key={item.title} className={config.scenario === index ? "active" : ""} aria-pressed={config.scenario === index} onClick={() => onConfig({ ...config, scenario: index })}>
-                <AppIcon id={item.icon} size={20} />
-                <span>{item.title}</span>
-                {config.scenario === index && <AppIcon id="check" size={18} />}
-              </button>
-            ))}
+          <h3>Истории</h3>
+          <p className="hint">Выбери, с чего начнётся ваш разговор</p>
+          <div className="story-list">
+            {storyList.map((item) => {
+              const peek = peekId === item.id;
+              return (
+                <article key={item.id} className="story-card">
+                  <span className={`mode-chip ${item.mode}`}>{MODE_LABEL[item.mode]}</span>
+                  <h4>{item.title}</h4>
+                  <p className="story-role">{item.role}</p>
+                  <p className="story-place">Место: {item.place}</p>
+                  <p className="story-setup">{item.setup}</p>
+                  <button className="peek-toggle" aria-expanded={peek} onClick={() => setPeekId(peek ? null : item.id)}>
+                    Читать завязку
+                    <AppIcon id="chevronRight" size={14} />
+                  </button>
+                  {peek && (
+                    <div className="story-opener" role="note">
+                      {item.mode === "chat" ? item.opener.split("\n").filter((line) => line.trim()).map((line, index) => <p key={index} className="message theirs">{line}</p>) : <p className="message theirs">{renderMessage(item.opener)}</p>}
+                    </div>
+                  )}
+                  <button className="primary" onClick={() => onStart(item)}>Начать эту историю</button>
+                </article>
+              );
+            })}
           </div>
           <h3>Темп отношений</h3>
           <div className="tone-grid">
@@ -1150,7 +1222,7 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
   );
 }
 
-function ChatView({ character, chat, typing, message, remaining, onMessage, onSubmit, onClose, onProfile, onPlans, listRef }: { character: Character; chat?: ChatRecord; typing: boolean; message: string; remaining: number; onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onPlans: () => void; listRef: React.RefObject<HTMLDivElement | null> }) {
+function ChatView({ character, story, chat, typing, message, remaining, onMessage, onSubmit, onClose, onProfile, onPlans, listRef }: { character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; remaining: number; onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onPlans: () => void; listRef: React.RefObject<HTMLDivElement | null> }) {
   return (
     <section className="chat-view">
       <header>
@@ -1160,6 +1232,7 @@ function ChatView({ character, chat, typing, message, remaining, onMessage, onSu
           <span>
             <b>{character.name}, {character.age}</b>
             <small>{typing ? "печатает…" : "в сети"}</small>
+            {story && <small className="chat-mode">{story.mode === "chat" ? "переписка" : "ролевая история"}</small>}
           </span>
         </button>
         <button className="chat-limit" aria-label="Лимит сообщений" onClick={onPlans}>
@@ -1168,9 +1241,14 @@ function ChatView({ character, chat, typing, message, remaining, onMessage, onSu
         </button>
       </header>
       <div className="message-list" ref={listRef}>
-        {chat?.messages.map((item) => (
-          <div key={item.id} className={`message ${item.role === "user" ? "mine" : "theirs"}`}>{renderMessage(item.content)}</div>
-        ))}
+        {chat?.messages.flatMap((item) => {
+          const mine = item.role === "user";
+          // Chat mode: every line of her reply is its own bubble, like several texts in a row.
+          const parts = !mine && story?.mode === "chat" ? item.content.split("\n").filter((line) => line.trim()) : [item.content];
+          return (parts.length ? parts : [item.content]).map((part, index) => (
+            <div key={`${item.id}-${index}`} className={`message ${mine ? "mine" : "theirs"}`}>{renderMessage(part)}</div>
+          ));
+        })}
         {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
         {remaining !== Infinity && remaining <= 5 && remaining > 0 && <p className="limit-note">Осталось {remaining} сообщений</p>}
         {remaining === 0 && (
