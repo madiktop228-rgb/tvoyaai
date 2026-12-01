@@ -3,11 +3,11 @@ import { NextResponse } from "next/server";
 const BOT_API_URL = (process.env.BOT_API_URL || "http://tvoya-bot:8080").replace(/\/+$/, "");
 
 /** Forward a Mini App request body (including Telegram initData) to the bot API, which is the source of truth. */
-export async function proxyToBot(request: Request, path: string, timeoutMs = 15000) {
+export async function proxyToBot(request: Request, path: string, timeoutMs = 15000, maxBytes = 256 * 1024) {
   let body: string;
   try {
     body = await request.text();
-    if (body.length > 256 * 1024) return NextResponse.json({ code: "bad_request", error: "Слишком большой запрос" }, { status: 413 });
+    if (body.length > maxBytes) return NextResponse.json({ code: "bad_request", error: "Слишком большой запрос" }, { status: 413 });
   } catch {
     return NextResponse.json({ code: "bad_request", error: "Некорректный запрос" }, { status: 400 });
   }

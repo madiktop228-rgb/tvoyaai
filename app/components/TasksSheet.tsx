@@ -1,8 +1,10 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppIcon } from "../icons";
+import { callApi } from "../lib/api";
 import type { Currency } from "../product-data";
-import type { AppState, Reward, ServerTask } from "../lib/types";
+import type { AppState, Economy, Reward, ServerTask, SponsorTask } from "../lib/types";
 import { CurrencyIcon, FullSheet, Pic, SectionHead } from "./common";
 import type { IconId } from "../icons";
 
@@ -68,7 +70,83 @@ function RewardView({ rewards }: { rewards: Reward[] }) {
   return <span className="reward num">{rewards.map((reward) => <span key={reward.currency} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}><CurrencyIcon currency={reward.currency} size={14} />+{reward.amount}</span>)}</span>;
 }
 
+const SPONSOR_REWARD = 10;
+
+function openSponsorLink(url: string) {
+  const webApp = window.Telegram?.WebApp;
+  if (/^https?:\/\/(t|telegram)\.me\//i.test(url) && webApp?.openTelegramLink) webApp.openTelegramLink(url);
+  else if ((webApp as { openLink?: (url: string) => void } | undefined)?.openLink) (webApp as { openLink: (url: string) => void }).openLink(url);
+  else window.open(url, "_blank", "noopener");
+}
+
+/** Sponsor subscription tasks: hidden when there are none (or providers are off); errors stay quiet. */
+function SponsorsSection({ onEconomy, onNotice }: { onEconomy: (economy: Partial<Economy>) => void; onNotice: (text: string) => void }) {
+  const [tasks, setTasks] = useState<SponsorTask[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  const busy = useRef(false);
+  const opened = useRef(false);
+
+  useEffect(() => {
+    if (!window.Telegram?.WebApp?.initData) { setTasks([]); return; }
+    let alive = true;
+    void callApi<{ tasks?: SponsorTask[] }>("sponsors/list").then((result) => { if (alive) setTasks(result.ok && Array.isArray(result.data.tasks) ? result.data.tasks : []); });
+    return () => { alive = false; };
+  }, []);
+
+  const check = useCallback(async (manual: boolean) => {
+    if (busy.current) return;
+    busy.current = true; setChecking(true);
+    const result = await callApi<Partial<Economy> & { rewarded?: number[] }>("sponsors/check");
+    busy.current = false; setChecking(false);
+    if (!result.ok) { if (manual && result.status === 429) onNotice("Подожди пару секунд"); return; }
+    const rewarded = result.data.rewarded ?? [];
+    if (rewarded.length) {
+      onEconomy(result.data);
+      setTasks((current) => (current ?? []).filter((task) => !rewarded.includes(task.id)));
+      window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
+      onNotice(`+${rewarded.length * SPONSOR_REWARD} ⚡`);
+    } else if (manual) onNotice("Подписка не найдена — подпишись и попробуй снова");
+  }, [onEconomy, onNotice]);
+
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === "hidden" || !opened.current) return; opened.current = false; void check(false); };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    return () => { document.removeEventListener("visibilitychange", back); window.removeEventListener("focus", back); };
+  }, [check]);
+
+  if (tasks === null) {
+    return (
+      <section className="sec" aria-hidden="true">
+        <SectionHead title="Задания от спонсоров" />
+        <div className="sk-list">{[0, 1].map((i) => <span className="sk" key={i} />)}</div>
+      </section>
+    );
+  }
+  if (!tasks.length) return null;
+  return (
+    <section className="sec">
+      <SectionHead title="Задания от спонсоров"><span className="note">+{SPONSOR_REWARD} ⚡ за подписку</span></SectionHead>
+      <ul className="list">
+        {tasks.map((task) => (
+          <li key={task.id}>
+            <div className="row">
+              <span className="row-body"><span className="row-title"><span>{task.title}</span></span></span>
+              <span className="row-end">
+                <RewardView rewards={[{ amount: task.reward_energy || SPONSOR_REWARD, currency: "energy" }]} />
+                <button className="btn secondary sm" onClick={() => { opened.current = true; openSponsorLink(task.url); }}>Подписаться</button>
+                <button className="btn text sm" disabled={checking} onClick={() => void check(true)}>Проверить</button>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 type TasksProps = TaskCtx & {
+  onEconomy: (economy: Partial<Economy>) => void;
   now: number; onDaily: () => void; onClaim: (id: string) => void; onAction: (id: string) => void; onNotice: (text: string) => void;
 };
 
@@ -80,7 +158,7 @@ export function TasksSheet({ onClose, ...props }: TasksProps & { onClose: () => 
   );
 }
 
-function TasksScreen({ app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: TasksProps) {
+function TasksScreen({ onEconomy, app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: TasksProps) {
   const server = app.server;
   const daily = server?.daily;
   const rewards = daily?.rewards ?? PREVIEW_REWARDS;
@@ -94,6 +172,7 @@ function TasksScreen({ app, now, favorites, homeStatus, localDone, onDaily, onCl
   const streakWord = streak === 1 ? "день" : streak >= 2 && streak <= 4 ? "дня" : "дней";
   return (
     <section className="screen">
+      <SponsorsSection onEconomy={onEconomy} onNotice={onNotice} />
       <section className="sec">
         <SectionHead title="Ежедневный подарок"><span className="note">Серия: {streak} {streakWord}</span></SectionHead>
         <div className="days">

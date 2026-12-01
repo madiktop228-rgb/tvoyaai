@@ -9,6 +9,8 @@ export type Message = {
   /** Emoji the user put on this message; reactionsSent are the ones already reported to the model. */
   reactions?: string[]; reactionsSent?: string[];
   replyTo?: ReplyQuote;
+  /** The user edited this message after sending (local label «изменено»). */
+  edited?: boolean;
 };
 export type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number; storyId?: string };
 export type ChatMap = Record<string, ChatRecord>;
@@ -36,6 +38,7 @@ export type Economy = { energy: number; coins: number; regen: { cap: number; int
 export type Me = ServerRewards & Economy & {
   adult_confirmed: boolean; bot_username?: string; settings?: { initiative: boolean }; owned: string[]; claimed_tasks: string[]; messages_total: number; photo_unlocks: Record<string, number[]>; photos_enabled?: boolean;
 };
+export type SponsorTask = { id: number; provider: string; url: string; title: string; reward_energy: number };
 export type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
 export type TelegramUser = { id?: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
 export type TelegramWebApp = {

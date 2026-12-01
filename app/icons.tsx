@@ -128,6 +128,13 @@ export const CopyIcon = make(
     <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
   </>,
 );
+export const ReplyIcon = make(<path d="M10 5 4 11l6 6M4 11h9a7 7 0 0 1 7 7v1" />);
+export const PinIcon = make(<path d="M9 4h6l-1 6 3 3v1.5H7V13l3-3zM12 14.5V21" />);
+export const PencilIcon = make(<path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19zM14.5 6.5l3 3" />);
+export const TrashIcon = make(<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />);
+export const UndoIcon = make(<path d="M9 14 4 9l5-5M4 9h9a7 7 0 0 1 0 14h-2" />);
+export const RefreshIcon = make(<path d="M20 11a8 8 0 0 0-14.5-4M4 4v4h4M4 13a8 8 0 0 0 14.5 4M20 20v-4h-4" />);
+export const PaperclipIcon = make(<path d="M20 11.5 12 19.5a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" />);
 
 export const Icon = {
   home: HomeIcon,
@@ -177,6 +184,13 @@ export const Icon = {
   flame: FlameIcon,
   copy: CopyIcon,
   bell: BellIcon,
+  reply: ReplyIcon,
+  pin: PinIcon,
+  pencil: PencilIcon,
+  trash: TrashIcon,
+  undo: UndoIcon,
+  refresh: RefreshIcon,
+  paperclip: PaperclipIcon,
 } as const satisfies Record<string, IconComponent>;
 
 export type IconId = keyof typeof Icon;

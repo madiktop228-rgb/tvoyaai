@@ -9,7 +9,7 @@ import { COINS_TO_ENERGY, ENERGY_PER_MESSAGE, PHOTO_UNLOCK_COST, ShopCategory, r
 import { callApi, mediaUrl, normPhoto } from "./lib/api";
 import { CustomCharacter, CustomEntry, getCharacter, getHook, getStories, isCustomId, registerCustom } from "./lib/registry";
 import type { AppState, ChatMap, ChatPhoto, ChatRecord, Economy, Me, Message, PairConfig, PairMap, ReplyQuote, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
-import { excerpt, parseThoughts, readMs, spokenText, splitParts, typingMs } from "./lib/chat";
+import { excerpt, parseThoughts, parseUserPhoto, prepareImage, readMs, spokenText, splitParts, typingMs } from "./lib/chat";
 import { Avatar, Balances, Photo, Pic, SectionHead } from "./components/common";
 import { Creator } from "./components/Creator";
 import { PhotoBubble, PhotoViewer } from "./components/ChatPhoto";
@@ -20,12 +20,23 @@ import { TasksSheet, availableCount, copyReferral, rewardText, type HomeStatus }
 type Section = "feed" | "pairs" | "profile";
 type Sheet = null | "shop" | "tasks";
 type CategoryFilter = "all" | CharacterCategory;
+/** Gender chips on the home grid. Data-driven: a chip only shows when some character matches. «other» is the legacy value for trans characters. */
+type GenderChip = "female" | "male" | "trans";
+const GENDER_CHIPS: { id: GenderChip; label: string; values: string[] }[] = [
+  { id: "female", label: "Девушки", values: ["female"] },
+  { id: "male", label: "Парни", values: ["male"] },
+  { id: "trans", label: "Транс", values: ["trans", "other"] },
+];
 
 const STORE_KEY = "tvoyaaibot:product:v6";
 const GUEST_NOTICE = "Откройте приложение в Telegram, чтобы начать общение";
 const AGE_KEY = "tvoya:age_ok";
 const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
+const PIN_KEY = "tvoyaaibot:pins:v1";
+const PHOTO_PRICE = 3;
+type Attachment = { base64: string; mime: "image/jpeg"; url: string };
+type Editing = { id: string; serverId?: number; last: boolean; original: string };
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "mature", model: "qwen", style: "standard" });
 const initialState = (): AppState => ({
@@ -78,26 +89,71 @@ function MessageText({ text }: { text: string }) {
     : <span key={index}>{renderMessage(block.text)}</span>)}</>;
 }
 
-/** Message bubble: long-press (touch, ~400 ms) or right-click opens the actions sheet. */
-function Bubble({ className, onMenu, children }: { className: string; onMenu: () => void; children: React.ReactNode }) {
-  const timer = useRef(0);
-  const origin = useRef({ x: 0, y: 0 });
-  const clear = () => window.clearTimeout(timer.current);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+/**
+ * Message bubble gestures (Telegram-like): tap = actions menu, double tap = reply, long press / right click = menu,
+ * swipe left = reply. Links and buttons inside the bubble keep their own behaviour.
+ */
+function Bubble({ className, mid, onMenu, onReply, children }: { className: string; mid: string; onMenu: (element: HTMLElement) => void; onReply: () => void; children: React.ReactNode }) {
+  const node = useRef<HTMLDivElement>(null);
+  const press = useRef(0);
+  const single = useRef(0);
+  const lastTap = useRef(0);
+  const gesture = useRef({ x: 0, y: 0, active: false, moved: false, held: false, swiped: false, armed: false });
+  const haptic = () => window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+  const reset = () => { window.clearTimeout(press.current); gesture.current.active = false; if (node.current) { node.current.style.transition = "transform 180ms var(--ease-out)"; node.current.style.transform = ""; } };
+  useEffect(() => () => { window.clearTimeout(press.current); window.clearTimeout(single.current); }, []);
+  const open = () => { if (node.current) onMenu(node.current); };
   return (
     <div
+      ref={node}
+      data-mid={mid}
       className={className}
       onPointerDown={(event) => {
-        if (event.pointerType === "mouse") return;
-        origin.current = { x: event.clientX, y: event.clientY };
-        clear();
-        timer.current = window.setTimeout(onMenu, 400);
+        if (event.button !== 0 || (event.target as HTMLElement).closest("a, button, input, textarea")) return;
+        const g = gesture.current;
+        Object.assign(g, { x: event.clientX, y: event.clientY, active: true, moved: false, held: false, swiped: false, armed: false });
+        if (node.current) node.current.style.transition = "none";
+        window.clearTimeout(press.current);
+        press.current = window.setTimeout(() => { if (g.active && !g.moved) { g.held = true; haptic(); open(); } }, 450);
       }}
-      onPointerMove={(event) => { if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) clear(); }}
-      onPointerUp={clear}
-      onPointerCancel={clear}
-      onPointerLeave={clear}
-      onContextMenu={(event) => { event.preventDefault(); clear(); onMenu(); }}
+      onPointerMove={(event) => {
+        const g = gesture.current;
+        if (!g.active) return;
+        const dx = event.clientX - g.x;
+        const dy = event.clientY - g.y;
+        if (Math.hypot(dx, dy) > 10) { g.moved = true; window.clearTimeout(press.current); }
+        if (event.pointerType === "mouse" || !node.current) return;
+        if (!g.swiped && dx < -12 && Math.abs(dx) > Math.abs(dy) * 1.5) g.swiped = true;
+        if (g.swiped) {
+          const pull = Math.max(-72, dx);
+          node.current.style.transform = `translateX(${pull}px)`;
+          const armed = pull <= -56;
+          if (armed && !g.armed) haptic();
+          g.armed = armed;
+        }
+      }}
+      onPointerUp={(event) => {
+        const g = gesture.current;
+        if (!g.active) return;
+        const { moved, held, armed, swiped } = g;
+        reset();
+        if (held) return;
+        if (swiped) { if (armed) onReply(); return; }
+        if (moved || (event.target as HTMLElement).closest("a, button, input, textarea")) return;
+        const now = Date.now();
+        if (now - lastTap.current < 300) {
+          lastTap.current = 0;
+          window.clearTimeout(single.current);
+          haptic();
+          onReply();
+          return;
+        }
+        lastTap.current = now;
+        window.clearTimeout(single.current);
+        single.current = window.setTimeout(open, 260);
+      }}
+      onPointerCancel={reset}
+      onContextMenu={(event) => { event.preventDefault(); window.clearTimeout(press.current); window.clearTimeout(single.current); gesture.current.active = false; open(); }}
     >{children}</div>
   );
 }
@@ -110,6 +166,7 @@ export default function Home() {
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [sort, setSort] = useState<"popular" | "new">("popular");
   const [query, setQuery] = useState("");
+  const [genderChip, setGenderChip] = useState<GenderChip | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedTypes, setSelectedTypes] = useState<Set<string>>(new Set());
@@ -128,6 +185,10 @@ export default function Home() {
   const [reveal, setReveal] = useState<{ characterId: string; id: string; shown: number } | null>(null);
   const [replyTo, setReplyTo] = useState<ReplyQuote | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [attach, setAttach] = useState<Attachment | null>(null);
+  /** One pinned message per chat: characterId → local message id. */
+  const [pins, setPins] = useState<Record<string, string>>({});
   const turn = useRef<{ token: number; photo: { characterId: string; storyId?: string; msg: Message } | null }>({ token: 0, photo: null });
   const [photoBusy, setPhotoBusy] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ChatPhoto | null>(null);
@@ -237,6 +298,7 @@ export default function Home() {
       if (stored) setApp((current) => ({ ...current, pairs: (stored.pairs || []).filter(known), configs, settings: { ...current.settings, ...stored.settings } }));
       setChats(chatsKnown); setFavorites(new Set((Array.isArray(storedFavorites) ? storedFavorites : []).filter(known)));
     } catch { /* Device-local data can safely reset. */ }
+    try { const storedPins = JSON.parse(localStorage.getItem(PIN_KEY) || "{}"); if (storedPins && typeof storedPins === "object") setPins(storedPins as Record<string, string>); } catch { /* pins are optional */ }
     try { setAgeState(localStorage.getItem(AGE_KEY) === "1" ? "ok" : "ask"); } catch { setAgeState("ask"); }
     setHydrated(true);
     return () => { cancelled = true; webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); webApp?.offEvent?.("homeScreenAdded", onHomeAdded); };
@@ -244,6 +306,7 @@ export default function Home() {
   }, []);
   useEffect(() => { if (hydrated) localStorage.setItem(STORE_KEY, JSON.stringify({ pairs: app.pairs, configs: app.configs, settings: app.settings })); }, [app.pairs, app.configs, app.settings, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(CHAT_KEY, JSON.stringify(chats)); }, [chats, hydrated]);
+  useEffect(() => { if (hydrated) localStorage.setItem(PIN_KEY, JSON.stringify(pins)); }, [pins, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(FAVORITE_KEY, JSON.stringify([...favorites])); }, [favorites, hydrated]);
   // Clock for countdowns; when the next free energy point is due, re-read the balance from the server.
   useEffect(() => {
@@ -261,9 +324,11 @@ export default function Home() {
   const filtered = useMemo(() => [...customChars, ...characters].filter((character) => {
     const text = `${character.name} ${character.subtitle} ${character.types.join(" ")} ${character.traits.join(" ")}`.toLowerCase();
     return (category === "all" || character.category === category) && selectedGenders.has(character.gender)
+      && (!genderChip || GENDER_CHIPS.find((chip) => chip.id === genderChip)!.values.includes(String(character.gender)))
       && (!selectedTypes.size || [...selectedTypes].some((type) => character.types.includes(type)))
       && (!query.trim() || text.includes(query.trim().toLowerCase()));
-  }).sort((a, b) => Number(isCustom(b)) - Number(isCustom(a)) || (sort === "popular" ? b.chats - a.chats : b.created - a.created)), [category, query, selectedGenders, selectedTypes, sort, customChars]);
+  }).sort((a, b) => Number(isCustom(b)) - Number(isCustom(a)) || (sort === "popular" ? b.chats - a.chats : b.created - a.created)), [category, query, genderChip, selectedGenders, selectedTypes, sort, customChars]);
+  const genderChips = useMemo(() => GENDER_CHIPS.filter((chip) => [...customChars, ...characters].some((character) => chip.values.includes(String(character.gender)))), [customChars]);
 
   const chatList = useMemo(() => Object.values(chats).filter((chat) => chat.messages.length).sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
   const openDetail = (character: Character) => { setDetailId(character.id); setDraftConfig(app.configs[character.id] || defaultConfig()); };
@@ -327,17 +392,18 @@ export default function Home() {
   }
 
   /** One model turn: read pause → typing bubble (the API call runs meanwhile) → parts revealed one by one. */
-  async function ask(character: Character, history: Message[], extra: { reply?: ReplyQuote | null; reactions?: { emoji: string; text_excerpt: string }[]; regenerate?: boolean; undo: () => void }) {
+  async function ask(character: Character, history: Message[], extra: { reply?: ReplyQuote | null; reactions?: { emoji: string; text_excerpt: string }[]; regenerate?: boolean; photo?: { base64: string; mime: string; caption: string }; undo: (code?: string) => void }) {
     flushReveal();
     const token = turn.current.token;
     const last = history[history.length - 1];
     setBusy(true);
     const config = app.configs[character.id] || defaultConfig();
     const story = storyOf(character, config);
-    const call = callApi<{ reply?: string; photo?: ChatPhoto | null; user_message_id?: number; assistant_message_id?: number } & Partial<Economy>>("chat", {
+    const call = callApi<{ reply?: string; photo?: ChatPhoto | null; user_message_id?: number; assistant_message_id?: number; user_text?: string } & Partial<Economy>>(extra.photo ? "chat/photo" : "chat", {
       characterId: character.id, modelId: config.model, tone: config.tone, style: config.style,
       storyId: story?.id, scenario: character.scenario,
-      messages: history.filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
+      messages: (extra.photo ? history.slice(0, -1) : history).filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
+      ...(extra.photo ? { image: extra.photo.base64, mime: extra.photo.mime, caption: extra.photo.caption } : {}),
       ...(extra.reply ? { reply_to: { role: extra.reply.role, text_excerpt: excerpt(extra.reply.text) } } : {}),
       ...(extra.reactions?.length ? { reactions: extra.reactions } : {}),
       ...(extra.regenerate ? { regenerate: true } : {}),
@@ -349,9 +415,10 @@ export default function Home() {
     if (!(result.ok && result.data.reply)) {
       // Nothing was charged: put everything back so the user can retry.
       setTyping(false); setBusy(false);
-      extra.undo();
       const code = result.data.code;
+      extra.undo(code);
       if (code === "energy") { applyEconomy(result.data); setEnergyOut(true); }
+      else if (code === "coins") { toast("Не хватает монет — загляни в пакеты"); goShop("packs"); }
       else if (code === "adult_required") setAdultOpen(true);
       else toast(result.data.error || "Не удалось получить ответ");
       return;
@@ -362,7 +429,7 @@ export default function Home() {
     setChats((current) => {
       const chat = current[character.id];
       const base = (chat?.messages || history).map((item) =>
-        item.id === last.id ? { ...item, serverId: result.data.user_message_id ?? item.serverId }
+        item.id === last.id ? { ...item, serverId: result.data.user_message_id ?? item.serverId, ...(result.data.user_text ? { content: result.data.user_text } : {}) }
           : item.role === "assistant" && item.reactions?.length ? { ...item, reactionsSent: item.reactions } : item);
       return { ...current, [character.id]: { characterId: character.id, storyId: chat?.storyId, updatedAt: Date.now(), messages: [...base, answer] } };
     });
@@ -383,26 +450,131 @@ export default function Home() {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!active || !message.trim() || busy) return;
+    const photo = attach;
+    const text = message.trim();
+    if (!active || busy || (!text && !photo)) return;
     if (!requireTelegram()) return;
     if (lowEnergy) { setEnergyOut(true); return; }
+    if (editing) { await saveEdit(text); return; }
+    if (photo && app.coins < PHOTO_PRICE) { toast("Не хватает монет — загляни в пакеты"); goShop("packs"); return; }
     flushReveal();
-    const text = message.trim();
     const reply = replyTo;
-    const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now(), ...(reply ? { replyTo: reply } : {}) };
+    const mine: Message = { id: uid(), role: "user", content: photo ? `[фото]${text ? `\n${text}` : ""}` : text, createdAt: Date.now(), ...(reply ? { replyTo: reply } : {}) };
     const previous = activeChat?.messages || [];
     // Reactions placed since the last send go to the model as a hint.
     const reactions = previous.flatMap((item) => item.role === "assistant" ? (item.reactions || []).filter((emoji) => !(item.reactionsSent || []).includes(emoji)).map((emoji) => ({ emoji, text_excerpt: excerpt(spokenText(item.content)) })) : []).slice(-5);
     const history = [...previous, mine];
     setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, messages: [...(current[active.id]?.messages || previous), mine], updatedAt: Date.now() } }));
-    setMessage(""); setReplyTo(null);
+    setMessage(""); setReplyTo(null); setAttach(null);
+    let restored = false;
     await ask(active, history, {
       reply, reactions,
-      undo: () => {
+      ...(photo ? { photo: { base64: photo.base64, mime: photo.mime, caption: text } } : {}),
+      undo: (code) => {
         setChats((current) => ({ ...current, [active.id]: { ...(current[active.id] || { characterId: active.id }), updatedAt: Date.now(), messages: (current[active.id]?.messages || []).filter((item) => item.id !== mine.id) } }));
         setMessage(text); setReplyTo(reply);
+        // A refused photo is gone for good; any other failure keeps it attached so the user can retry.
+        if (photo && !["minor", "third_party", "illegal", "unreadable"].includes(code || "")) { setAttach(photo); restored = true; }
       },
     });
+    if (photo && !restored) URL.revokeObjectURL(photo.url);
+  }
+
+  async function pickPhoto(file: File) {
+    if (!requireTelegram()) return;
+    try {
+      const prepared = await prepareImage(file);
+      setAttach((current) => { if (current) URL.revokeObjectURL(current.url); return { base64: prepared.base64, mime: prepared.mime, url: URL.createObjectURL(prepared.blob) }; });
+      setEditing(null);
+    } catch { toast("Не получилось открыть фото, попробуй другое"); }
+  }
+  function clearAttach() { setAttach((current) => { if (current) URL.revokeObjectURL(current.url); return null; }); }
+
+  function startEdit(messageId: string) {
+    const item = activeChat?.messages.find((entry) => entry.id === messageId);
+    if (!item || item.role !== "user" || busy) return;
+    flushReveal();
+    clearAttach(); setReplyTo(null);
+    setEditing({ id: item.id, serverId: item.serverId, last: false, original: item.content });
+    setMessage(item.content);
+    window.setTimeout(() => document.querySelector<HTMLInputElement>(".composer input")?.focus(), 0);
+  }
+  function cancelEdit() { setEditing(null); setMessage(""); }
+
+  /** Save an edited user message: the last one is resent (she answers again), an older one is only rewritten. */
+  async function saveEdit(text: string) {
+    if (!active || !activeChat || !editing) return;
+    const edit = editing;
+    const all = activeChat.messages;
+    const at = all.findIndex((item) => item.id === edit.id);
+    if (at < 0 || !text || text === edit.original.trim()) { cancelEdit(); return; }
+    const owner = active.id;
+    let lastUser = -1;
+    for (let index = all.length - 1; index >= 0; index -= 1) if (all[index].role === "user") { lastUser = index; break; }
+    if (at !== lastUser) {
+      patchMessage(owner, edit.id, { content: text, edited: true });
+      cancelEdit();
+      if (edit.serverId && !guest) void callApi("chat/edit", { characterId: owner, messageId: edit.serverId, text });
+      return;
+    }
+    flushReveal();
+    // Message ids grow monotonically, so «everything after id-1» removes this message and her reply.
+    if (!guest && edit.serverId) {
+      const result = await callApi("chat/rewind", { characterId: owner, messageId: Math.max(0, edit.serverId - 1) });
+      if (!result.ok) { toast("Не удалось изменить. Попробуйте ещё раз"); return; }
+    }
+    const original = all[at];
+    const removed = all.slice(at);
+    const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now(), ...(original.replyTo ? { replyTo: original.replyTo } : {}) };
+    const history = [...all.slice(0, at), mine];
+    setChats((current) => ({ ...current, [owner]: { ...(current[owner] || { characterId: owner }), updatedAt: Date.now(), messages: history } }));
+    setEditing(null); setMessage("");
+    await ask(active, history, {
+      reply: original.replyTo,
+      undo: () => {
+        setChats((current) => ({ ...current, [owner]: { ...(current[owner] || { characterId: owner }), messages: [...history.slice(0, at), ...removed] } }));
+        setEditing(edit); setMessage(text);
+      },
+    });
+  }
+
+  /** «Удалить»: one message, locally and on the server (messages without a server id are local only). */
+  async function deleteMessage(messageId: string) {
+    if (!active || !activeChat) return;
+    if (busy) { toast("Подожди ответ"); return; }
+    const item = activeChat.messages.find((entry) => entry.id === messageId);
+    if (!item) return;
+    flushReveal();
+    if (item.serverId && !guest) {
+      const result = await callApi("chat/delete", { characterId: active.id, messageId: item.serverId });
+      if (!result.ok) { toast("Не удалось удалить. Попробуйте ещё раз"); return; }
+    }
+    const owner = active.id;
+    setChats((current) => {
+      const chat = current[owner];
+      return chat ? { ...current, [owner]: { ...chat, updatedAt: Date.now(), messages: chat.messages.filter((entry) => entry.id !== messageId) } } : current;
+    });
+    if (editing?.id === messageId) cancelEdit();
+    toast("Сообщение удалено");
+  }
+
+  const togglePin = (messageId: string) => {
+    if (!active) return;
+    const owner = active.id;
+    window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+    setPins((current) => {
+      if (current[owner] === messageId) { const next = { ...current }; delete next[owner]; return next; }
+      return { ...current, [owner]: messageId };
+    });
+  };
+  const unpin = () => { if (active) setPins((current) => { const next = { ...current }; delete next[active.id]; return next; }); };
+
+  function replyTarget(item: Message, part: string) {
+    const photo = parseUserPhoto(item.content);
+    const text = photo ? (photo.caption || (photo.description ? `Фото: ${photo.description}` : "Фото")) : item.role === "assistant" ? spokenText(part) || part : part;
+    setReplyTo({ role: item.role, text });
+    if (editing) { setEditing(null); setMessage(""); }
+    document.querySelector<HTMLInputElement>(".composer input")?.focus();
   }
 
   /** «Другой ответ»: drop her last reply and ask again for the same user message (costs energy like a normal send). */
@@ -464,12 +636,22 @@ export default function Home() {
     setMenu((current) => current && current.messageId === messageId ? { ...current, reactions: current.reactions.includes(emoji) ? current.reactions.filter((value) => value !== emoji) : [...current.reactions, emoji] } : current);
   }
 
-  function openMenu(item: Message, part: string) {
-    const texts = spokenText(part);
+  function openMenu(item: Message, part: string, element: HTMLElement) {
+    const rect = element.getBoundingClientRect();
+    const texts = item.role === "assistant" ? spokenText(part) : part;
     window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
     const msgs = activeChat?.messages || [];
     const lastText = [...msgs].reverse().find((entry) => !entry.photo);
-    setMenu({ messageId: item.id, text: texts || part, mine: item.role === "user", reactions: item.reactions || [], last: !busy && lastText?.id === item.id && item.role === "assistant" && msgs.some((entry) => entry.role === "user") });
+    const hers = item.role === "assistant";
+    setMenu({
+      messageId: item.id, text: texts || part, mine: !hers, reactions: item.reactions || [],
+      last: !busy && hers && lastText?.id === item.id && msgs.some((entry) => entry.role === "user"),
+      canRewind: !busy && hers && lastText?.id !== item.id,
+      canEdit: !busy && !hers && !parseUserPhoto(item.content),
+      pinned: !!active && pins[active.id] === item.id,
+      rect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+      className: element.className, html: element.innerHTML,
+    });
   }
 
   async function copyText(text: string) {
@@ -699,6 +881,9 @@ export default function Home() {
           query={query}
           searchOpen={searchOpen}
           genderFilterOn={selectedGenders.size !== 3}
+          genderChips={genderChips}
+          genderChip={genderChip}
+          setGenderChip={setGenderChip}
           favorites={favorites}
           setCategory={setCategory}
           setSort={setSort}
@@ -710,7 +895,7 @@ export default function Home() {
           guest={guest}
           selectedTypes={selectedTypes}
           onToggleType={(type) => setSelectedTypes((value) => { const next = new Set(value); next.has(type) ? next.delete(type) : next.add(type); return next; })}
-          onClearAll={() => { setSelectedTypes(new Set()); setCategory("all"); }}
+          onClearAll={() => { setSelectedTypes(new Set()); setCategory("all"); setGenderChip(null); }}
           onReply={(character) => enterChat(character, app.configs[character.id] || defaultConfig())}
           onStory={(character, story) => enterChat(character, { ...(app.configs[character.id] || defaultConfig()), storyId: story.id, scenario: Math.max(0, getStories(character.id).indexOf(story)) })}
           onCreate={openCreator}
@@ -782,13 +967,21 @@ export default function Home() {
           replyTo={replyTo}
           onCancelReply={() => setReplyTo(null)}
           onMenu={openMenu}
+          onReplyTo={replyTarget}
+          pinnedId={pins[active.id]}
+          onUnpin={unpin}
+          editing={editing}
+          onCancelEdit={cancelEdit}
+          attach={attach}
+          onPick={pickPhoto}
+          onClearAttach={clearAttach}
           message={message}
           energy={app.energy}
           photosEnabled={app.photosEnabled}
           photoBusy={photoBusy}
           onMessage={setMessage}
           onSubmit={submit}
-          onClose={() => { flushReveal(); setMenu(null); setReplyTo(null); setActiveId(null); }}
+          onClose={() => { flushReveal(); setMenu(null); setReplyTo(null); if (editing) { setEditing(null); setMessage(""); } clearAttach(); setActiveId(null); }}
           onProfile={() => openDetail(active)}
           onEnergy={() => (lowEnergy ? setEnergyOut(true) : goShop("packs"))}
           onOpenPhoto={(messageId, photo) => openPhoto(active.id, messageId, photo)}
@@ -801,9 +994,12 @@ export default function Home() {
         <MessageMenu
           target={menu}
           onClose={() => setMenu(null)}
-          onReact={(emoji) => react(menu.messageId, emoji)}
-          onReply={() => { setReplyTo({ role: menu.mine ? "user" : "assistant", text: menu.text }); setMenu(null); document.querySelector<HTMLInputElement>(".composer input")?.focus(); }}
+          onReact={(emoji) => { react(menu.messageId, emoji); setMenu(null); }}
+          onReply={() => { const item = activeChat?.messages.find((entry) => entry.id === menu.messageId); setMenu(null); if (item) replyTarget(item, menu.text); }}
           onCopy={() => { void copyText(menu.text); setMenu(null); }}
+          onPin={() => { togglePin(menu.messageId); setMenu(null); }}
+          onEdit={() => { const id = menu.messageId; setMenu(null); startEdit(id); }}
+          onDelete={() => { const id = menu.messageId; setMenu(null); void deleteMessage(id); }}
           onRewind={() => { const id = menu.messageId; setMenu(null); void rewind(id); }}
           onRegenerate={() => { setMenu(null); void regenerate(); }}
         />
@@ -843,7 +1039,7 @@ export default function Home() {
         />
       )}
       {sheet === "tasks" && (
-        <TasksSheet app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
+        <TasksSheet onEconomy={applyEconomy} app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
       )}
       {viewer && <PhotoViewer photo={viewer} onClose={() => setViewer(null)} />}
       {energyOut && active && (
@@ -911,8 +1107,8 @@ function CreateCard({ onCreate }: { onCreate: () => void }) {
   );
 }
 
-function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterOn, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, guest, selectedTypes, onToggleType, onClearAll, onReply, onStory, onCreate }: {
-  filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; genderFilterOn: boolean; favorites: Set<string>;
+function FeedScreen({ filtered, genderChips, genderChip, setGenderChip, category, sort, query, searchOpen, genderFilterOn, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, guest, selectedTypes, onToggleType, onClearAll, onReply, onStory, onCreate }: {
+  filtered: Character[]; genderChips: typeof GENDER_CHIPS; genderChip: GenderChip | null; setGenderChip: (value: GenderChip | null) => void; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; genderFilterOn: boolean; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
   openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; guest: boolean;
   selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearAll: () => void; onReply: (c: Character) => void; onStory: (c: Character, story: Story) => void; onCreate: () => void;
@@ -935,7 +1131,10 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterO
       <FeaturedHero onOpen={openDetail} onReply={onReply} onPage={setHeroId} />
       <InboxBlock exclude={heroId} onOpen={onStory} />
       <div className="chips" role="group" aria-label="Фильтр по стилю и типажу">
-        <button className={category === "all" && !selectedTypes.size ? "chip active" : "chip"} aria-pressed={category === "all" && !selectedTypes.size} onClick={onClearAll}>Все</button>
+        <button className={category === "all" && !selectedTypes.size && !genderChip ? "chip active" : "chip"} aria-pressed={category === "all" && !selectedTypes.size && !genderChip} onClick={onClearAll}>Все</button>
+        {genderChips.map((item) => (
+          <button key={item.id} className={genderChip === item.id ? "chip active" : "chip"} aria-pressed={genderChip === item.id} onClick={() => setGenderChip(genderChip === item.id ? null : item.id)}>{item.label}</button>
+        ))}
         {styleChips.map((item) => (
           <button key={item.id} className={category === item.id ? "chip active" : "chip"} aria-pressed={category === item.id} onClick={() => setCategory(category === item.id ? "all" : item.id)}>{item.label}</button>
         ))}
@@ -1260,12 +1459,21 @@ function ProfileScreen({ user, app, available, mine, onToggle, onShop, onTasks, 
   );
 }
 
-function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCancelReply, onMenu, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
-  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; busy: boolean; reveal: { id: string; shown: number } | null; replyTo: ReplyQuote | null; onCancelReply: () => void; onMenu: (item: Message, part: string) => void; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
+function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCancelReply, onMenu, onReplyTo, pinnedId, onUnpin, editing, onCancelEdit, attach, onPick, onClearAttach, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
+  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; busy: boolean; reveal: { id: string; shown: number } | null; replyTo: ReplyQuote | null; onCancelReply: () => void; onMenu: (item: Message, part: string, element: HTMLElement) => void; onReplyTo: (item: Message, part: string) => void; pinnedId?: string; onUnpin: () => void; editing: Editing | null; onCancelEdit: () => void; attach: Attachment | null; onPick: (file: File) => void; onClearAttach: () => void; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
   onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void;
   onOpenPhoto: (messageId: string, photo: ChatPhoto) => void; onRequestPhoto: () => void; onViewPhoto: (photo: ChatPhoto) => void; listRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [camOpen, setCamOpen] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [flash, setFlash] = useState("");
+  const pinned = pinnedId ? chat?.messages.find((item) => item.id === pinnedId) : undefined;
+  const jumpToPin = () => {
+    if (!pinned) return;
+    document.querySelector<HTMLElement>(`[data-mid="${pinned.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    setFlash(pinned.id);
+    window.setTimeout(() => setFlash(""), 1200);
+  };
   const canSend = Math.floor(energy / ENERGY_PER_MESSAGE);
   const caption = typing ? "печатает…" : story ? (story.mode === "chat" ? "переписка" : "ролевая история") : "в сети";
   return (
@@ -1286,6 +1494,15 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
           </button>
         </div>
       </header>
+      {pinned && (
+        <div className="pin-bar">
+          <button type="button" className="pin-jump" aria-label="Перейти к закреплённому сообщению" onClick={jumpToPin}>
+            <span className="pin-label">Закреплённое сообщение</span>
+            <span className="pin-text">{excerpt(pinned.photo || parseUserPhoto(pinned.content) ? "Фото" : (spokenText(pinned.content) || pinned.content).replace(/\*/g, ""), 100)}</span>
+          </button>
+          <button type="button" className="icon-btn ghost" aria-label="Открепить" onClick={onUnpin}><AppIcon id="close" size={18} /></button>
+        </div>
+      )}
       <div className="msgs" ref={listRef}>
         {chat?.messages.flatMap((item) => {
           if (item.photo) {
@@ -1302,15 +1519,23 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
             </div>
           ) : null;
           if (mine) {
-            return [<Bubble key={item.id} className="message mine" onMenu={() => onMenu(item, item.content)}>{quote}{renderMessage(item.content)}</Bubble>, ...(reacts ? [reacts] : [])];
+            const sent = parseUserPhoto(item.content);
+            const body = sent ? (
+              <>
+                <span className="sent-photo"><AppIcon id="image" size={16} /><span>Фото</span></span>
+                {sent.description && <span className="sent-desc">{sent.description}</span>}
+                {sent.caption && <span className="sent-caption">{renderMessage(sent.caption)}</span>}
+              </>
+            ) : renderMessage(item.content);
+            return [<Bubble key={item.id} mid={item.id} className={`message mine${flash === item.id ? " flash" : ""}`} onMenu={(el) => onMenu(item, item.content, el)} onReply={() => onReplyTo(item, item.content)}>{quote}{body}{item.edited && <small className="edited">изменено</small>}</Bubble>, ...(reacts ? [reacts] : [])];
           }
           // Her reply arrives in parts: chat mode = a bubble per line, roleplay = paragraphs of one bubble. Parts not yet revealed stay hidden.
           const all = splitParts(item.content, story?.mode);
           const shown = reveal?.id === item.id ? reveal.shown : all.length;
           const parts = all.slice(0, shown);
           const bubbles = story?.mode === "chat"
-            ? parts.map((part, index) => <Bubble key={`${item.id}-${index}`} className="message theirs" onMenu={() => onMenu(item, part)}>{index === 0 && quote}<MessageText text={part} /></Bubble>)
-            : parts.length ? [<Bubble key={item.id} className="message theirs" onMenu={() => onMenu(item, parts.join("\n\n"))}>{quote}<MessageText text={parts.join("\n\n")} /></Bubble>] : [];
+            ? parts.map((part, index) => <Bubble key={`${item.id}-${index}`} mid={index === 0 ? item.id : `${item.id}-${index}`} className={`message theirs${flash === item.id && index === 0 ? " flash" : ""}`} onMenu={(el) => onMenu(item, part, el)} onReply={() => onReplyTo(item, part)}>{index === 0 && quote}<MessageText text={part} /></Bubble>)
+            : parts.length ? [<Bubble key={item.id} mid={item.id} className={`message theirs${flash === item.id ? " flash" : ""}`} onMenu={(el) => onMenu(item, parts.join("\n\n"), el)} onReply={() => onReplyTo(item, parts.join("\n\n"))}>{quote}<MessageText text={parts.join("\n\n")} /></Bubble>] : [];
           return [...bubbles, ...(reacts && bubbles.length ? [reacts] : [])];
         })}
         {typing && <div className="message theirs typing" role="status" aria-label={`${character.name} печатает`}><span className="typing-label">{character.name} печатает</span><i /><i /><i /></div>}
@@ -1324,10 +1549,24 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
         )}
       </div>
       <form className="composer" onSubmit={onSubmit}>
-        {replyTo && (
+        {editing && (
+          <div className="reply-bar">
+            <span className="reply-text"><b>Изменение сообщения</b><span>{excerpt(editing.original, 120)}</span></span>
+            <button type="button" className="icon-btn ghost" aria-label="Отменить изменение" onClick={onCancelEdit}><AppIcon id="close" size={18} /></button>
+          </div>
+        )}
+        {!editing && replyTo && (
           <div className="reply-bar">
             <span className="reply-text"><b>{replyTo.role === "assistant" ? character.name : "Вы"}</b><span>{excerpt(replyTo.text, 120)}</span></span>
             <button type="button" className="icon-btn ghost" aria-label="Отменить ответ" onClick={onCancelReply}><AppIcon id="close" size={18} /></button>
+          </div>
+        )}
+        {attach && (
+          <div className="attach-chip">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={attach.url} alt="Прикреплённое фото" />
+            <span className="attach-text"><b>Фото</b><span>Подпись можно добавить ниже</span></span>
+            <button type="button" className="icon-btn ghost" aria-label="Убрать фото" onClick={onClearAttach}><AppIcon id="close" size={18} /></button>
           </div>
         )}
         {camOpen && photosEnabled && (
@@ -1337,11 +1576,19 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
             </button>
           </div>
         )}
-        {photosEnabled && (
+        {photosEnabled && !attach && !editing && (
           <button type="button" className="cam" aria-label="Фото сейчас" aria-expanded={camOpen} onClick={() => setCamOpen(!camOpen)}><AppIcon id="image" size={20} /></button>
         )}
-        <input aria-label="Сообщение" value={message} disabled={busy} onFocus={() => setCamOpen(false)} onChange={(event) => onMessage(event.target.value)} placeholder={busy ? `${character.name} печатает…` : "Сообщение"} />
-        <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || busy}><AppIcon id="send" size={20} /></button>
+        {!editing && (
+          <button type="button" className="cam" aria-label="Прикрепить своё фото" disabled={busy} onClick={() => { setCamOpen(false); fileRef.current?.click(); }}><AppIcon id="paperclip" size={20} /></button>
+        )}
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) onPick(file); }} />
+        <input aria-label="Сообщение" value={message} disabled={busy} onFocus={() => setCamOpen(false)} onChange={(event) => onMessage(event.target.value)} placeholder={busy ? `${character.name} печатает…` : attach ? "Подпись к фото" : editing ? "Изменить сообщение" : "Сообщение"} />
+        {attach ? (
+          <button type="submit" className="send wide" aria-label={`Отправить фото за ${PHOTO_PRICE} монеты`} disabled={busy}>Отправить · <span className="num">{PHOTO_PRICE}</span> <CoinIcon size={16} /></button>
+        ) : (
+          <button type="submit" className="send" aria-label={editing ? "Сохранить" : "Отправить"} disabled={!message.trim() || busy}><AppIcon id={editing ? "check" : "send"} size={20} /></button>
+        )}
       </form>
     </section>
   );
