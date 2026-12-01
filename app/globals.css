@@ -196,21 +196,6 @@ svg {
   font-weight: 500;
 }
 
-.plan-button {
-  margin-left: auto;
-  height: 36px;
-  padding: 0 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  font-size: 13px;
-  font-weight: 500;
-}
-
 .resource-dock {
   position: fixed;
   z-index: 55;
@@ -308,14 +293,11 @@ svg {
 .tool-button,
 .icon-button,
 .chip,
-.plan-button,
 .dock-coins,
 .pair-settings,
 .wide-link,
-.coin-packs button,
 .shop-grid article > button,
 .daily > button,
-.plan-list article > button,
 .referral > button,
 .balance button,
 .task-cards article > button,
@@ -341,14 +323,11 @@ svg {
 .tool-button:active,
 .icon-button:active,
 .chip:active,
-.plan-button:active,
 .dock-coins:active,
 .pair-settings:active,
 .wide-link:active,
-.coin-packs button:active,
 .shop-grid article > button:active,
 .daily > button:active,
-.plan-list article > button:active,
 .referral > button:active,
 .balance button:active,
 .task-cards article > button:active,
@@ -376,7 +355,6 @@ button:disabled:active {
 .primary,
 .shop-grid article > button,
 .daily > button,
-.plan-list article > button,
 .balance button,
 .empty button {
   min-height: 44px;
@@ -1051,101 +1029,11 @@ progress::-moz-progress-bar {
   font-size: 13px;
 }
 
-/* Тарифы */
-.billing b {
-  margin-left: 4px;
-}
-
+/* Подсказки */
 .plan-note {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
-}
-
-.plan-list {
-  display: grid;
-  gap: 12px;
-}
-
-.plan-list article {
-  padding: 16px;
-  display: grid;
-  gap: 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  animation: item-in 220ms var(--ease-out) both;
-  animation-delay: calc(var(--i, 0) * 30ms);
-}
-
-.plan-list header {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-}
-
-.plan-list header > span {
-  flex: 1;
-  min-width: 0;
-}
-
-.plan-list h2 {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-weight: 500;
-  font-size: 20px;
-}
-
-.plan-list header small {
-  color: var(--muted);
-}
-
-.plan-list em {
-  padding: 2px 8px;
-  color: var(--rose);
-  border: 1px solid var(--rose);
-  border-radius: var(--r-sm);
-  font-size: 12px;
-  font-style: normal;
-}
-
-.plan-list strong {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.15;
-}
-
-.plan-list strong svg {
-  align-self: center;
-}
-
-.plan-list strong small {
-  color: var(--muted);
-  font-weight: 400;
-}
-
-.plan-list ul {
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-  list-style: none;
-}
-
-.plan-list li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  color: var(--text);
-}
-
-.plan-list li svg {
-  margin-top: 2px;
-  color: var(--ok);
 }
 
 /* Профиль */
@@ -1334,68 +1222,6 @@ progress::-moz-progress-bar {
 }
 
 .wide-link svg:last-child {
-  color: var(--muted);
-}
-
-.usage {
-  padding: 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-}
-
-.usage h2 {
-  margin-bottom: 8px;
-}
-
-.usage > div {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 16px;
-}
-
-.usage span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.usage b {
-  margin-left: auto;
-  color: var(--text);
-  font-weight: 500;
-}
-
-.coin-packs {
-  display: grid;
-  gap: 8px;
-}
-
-.coin-packs h2 {
-  margin-bottom: 4px;
-}
-
-.coin-packs button {
-  min-height: 48px;
-  padding: 0 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  font-weight: 500;
-}
-
-.coin-packs button span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.coin-packs button span:last-child {
   color: var(--muted);
 }
 
@@ -1912,7 +1738,6 @@ progress::-moz-progress-bar {
 /* ---------- Hover (только устройства с курсором) ---------- */
 @media (hover: hover) and (pointer: fine) {
   .tool-button:hover,
-  .plan-button:hover,
   .dock-coins:hover,
   .chip:hover,
   .secondary:hover,
@@ -1921,7 +1746,6 @@ progress::-moz-progress-bar {
   .task-cards article > button:hover:not(:disabled),
   .wide-link:hover,
   .offer-link:hover,
-  .coin-packs button:hover,
   .chat-limit:hover,
   .scenario-list button:hover,
   .model-list button:hover,
@@ -1933,7 +1757,6 @@ progress::-moz-progress-bar {
   .primary:hover:not(:disabled),
   .shop-grid article > button:hover:not(:disabled):not(.locked),
   .daily > button:hover:not(:disabled),
-  .plan-list article > button:hover:not(:disabled),
   .balance button:hover,
   .empty button:hover,
   .chat-view .send:hover:not(:disabled) {
@@ -2013,7 +1836,6 @@ progress::-moz-progress-bar {
   .pair-list article,
   .shop-grid article,
   .task-cards article,
-  .plan-list article,
   .message {
     animation-name: fade-in;
     animation-delay: 0ms;
@@ -2087,8 +1909,7 @@ progress::-moz-progress-bar {
   }
 
   .tone-grid,
-  .sheet-actions,
-  .usage > div {
+  .sheet-actions{
     grid-template-columns: 1fr;
   }
 
@@ -2294,6 +2115,7 @@ button.photo-tile img { filter: blur(9px) saturate(1.15); transform: scale(1.12)
 .story-opener { display: grid; gap: 6px; justify-items: start; }
 .story-opener .message { max-width: 100%; margin: 0; font-size: 14px; animation: none; }
 .story-card .primary { margin-top: 4px; width: 100%; }
+.story-card .secondary { width: 100%; }
 
 /* ---------- Home inbox ---------- */
 .inbox-block { min-width: 0; display: grid; gap: 4px; }
@@ -2314,4 +2136,60 @@ button.photo-tile img { filter: blur(9px) saturate(1.15); transform: scale(1.12)
 .chat-person small.chat-mode { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .inbox-list li, .inbox-row, .peek-toggle svg { animation: none; transition: none; }
+}
+
+/* ---------- Economy: balances, packs, exchange, energy sheet ---------- */
+.resource-dock { justify-content: flex-start; }
+.resource-dock .dock-coins b { font-variant-numeric: tabular-nums; }
+.balance-head { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.balance-head span { padding: 12px 14px; display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--muted); }
+.balance-head b { color: var(--text); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.balance-head small { margin-left: auto; font-size: 12px; }
+.pack-list { display: grid; gap: 8px; }
+.pack-row { width: 100%; min-height: 64px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text); text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); transition: transform 160ms var(--ease-out), background-color 160ms, border-color 160ms; animation: item-in 220ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 30ms); }
+.pack-row:active { transform: scale(0.98); }
+.pack-row.active { background: var(--surface-2); border-color: var(--rose); }
+.pack-main { min-width: 0; display: grid; gap: 4px; }
+.pack-main b { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+.pack-main b em { padding: 1px 6px; color: var(--rose); border: 1px solid var(--rose); border-radius: var(--r-sm); font-size: 11px; font-style: normal; font-weight: 500; }
+.pack-main small { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.pack-main small svg + svg, .pack-main small svg:nth-of-type(2) { margin-left: 8px; }
+.pack-price { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pay-button { width: 100%; min-height: 48px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.shop-caption { margin: 0; color: var(--muted); font-size: 12px; text-align: center; }
+.exchange-card { padding: 16px; display: grid; gap: 12px; justify-items: center; text-align: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.exchange-card h2, .exchange-card p { margin: 0; }
+.exchange-card > p { color: var(--muted); font-size: 13px; }
+.exchange-card .primary { width: 100%; }
+.stepper { display: flex; align-items: center; gap: 12px; }
+.stepper > button { width: 44px; height: 44px; display: grid; place-items: center; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); transition: transform 160ms var(--ease-out), background-color 160ms; }
+.stepper > button:active:not(:disabled) { transform: scale(0.95); }
+.stepper > button:disabled { opacity: 0.4; }
+.stepper > span { min-width: 96px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 24px; font-variant-numeric: tabular-nums; }
+.exchange-quick { display: flex; gap: 8px; }
+.exchange-result { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.exchange-result b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.shop-filters { margin-top: 8px; }
+.regen-note { margin: 0; padding: 12px; display: flex; align-items: center; gap: 8px; color: var(--text); background: var(--surface-2); border-radius: var(--r-md); font-size: 14px; }
+.energy-sheet .filter-body { display: grid; gap: 12px; }
+.chat-limit { min-width: 56px; height: 40px; flex: none; justify-content: center; font-variant-numeric: tabular-nums; }
+.daily-days span { font-variant-numeric: tabular-nums; }
+.daily-days span.active.done { box-shadow: inset 0 -2px 0 var(--rose); color: var(--rose); }
+.daily-streak { margin: 0; color: var(--text); font-size: 14px; font-weight: 500; }
+.daily-note { display: flex; align-items: center; gap: 4px; }
+.task-cards .reward { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.task-cards .reward span { display: inline-flex; align-items: center; gap: 4px; }
+.reward-summary b { display: inline-flex; align-items: center; gap: 4px; }
+.reward-summary b svg + svg { margin-left: 8px; }
+.task-actions { display: grid; gap: 8px; }
+.task-cards article > .task-actions > button { min-height: 40px; padding: 0 12px; font-size: 13px; }
+.balance { flex-wrap: wrap; }
+.photo-tile .unlock-price { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; }
+@media (prefers-reduced-motion: reduce) {
+  .pack-row { animation: none; transition: none; }
+  .stepper > button { transition: none; }
+}
+@media (hover: hover) and (pointer: fine) {
+  .pack-row:hover:not(.active) { background: var(--surface-2); }
+  .stepper > button:hover:not(:disabled) { background: var(--surface-3); }
 }

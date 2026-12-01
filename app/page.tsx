@@ -3,73 +3,78 @@
 import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AppIcon, CoinIcon, StarIcon, type IconId } from "./icons";
+import { AppIcon, BoltIcon, CoinIcon, StarIcon, type IconId } from "./icons";
 import { hooks, stories, type Story } from "./stories";
 import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characterById, characters } from "./characters";
 import {
-  BillingPeriod, ModelId, PlanId, RelationshipTone, ResponseStyleId, ShopCategory,
-  hasPlan, models, planById, plans, responseStyles, shopCategories, shopItems,
+  COINS_TO_ENERGY, Currency, ENERGY_PER_MESSAGE, ModelId, PHOTO_UNLOCK_COST, Pack, RelationshipTone, ResponseStyleId, ShopCategory,
+  packs, responseStyles, shopCategories, shopItems,
 } from "./product-data";
 
-type Section = "feed" | "pairs" | "shop" | "tasks" | "plans" | "profile";
+type Section = "feed" | "pairs" | "shop" | "tasks" | "profile";
+type ShopTab = "packs" | "exchange";
 type CategoryFilter = "all" | CharacterCategory;
 type Message = { id: string; role: "user" | "assistant"; content: string; createdAt: number };
 type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number; storyId?: string };
 type ChatMap = Record<string, ChatRecord>;
 type PairConfig = { scenario: number; storyId?: string; tone: RelationshipTone; model: ModelId; style: ResponseStyleId };
 type PairMap = Record<string, PairConfig>;
-type Usage = { date: string; messages: number; photos: number; voices: number; videos: number };
 type AppState = {
-  coins: number; plan: PlanId; planUntil: number; pairs: string[]; configs: PairMap; owned: string[];
-  dailyClaim: string; claimed: string[]; settings: { initiative: boolean; photos: boolean; rpg: boolean; noHints: boolean };
-  usage: Usage;
-  /** Server-owned (never persisted locally): daily message limit (null = unlimited), packs, adult flag, DB message count. */
-  messageLimit: number | null; messagePack: number; adultConfirmed: boolean; messagesTotal: number;
+  pairs: string[]; configs: PairMap; settings: { initiative: boolean; photos: boolean; rpg: boolean; noHints: boolean };
+  /** Server-owned balances (never persisted locally). regenAt = epoch ms of the next free +1 energy, 0 when not regenerating. */
+  energy: number; coins: number; regenAt: number; regenCap: number; regenInterval: number;
+  owned: string[]; claimed: string[]; adultConfirmed: boolean; messagesTotal: number; photoUnlocks: Record<string, number[]>;
   /** Daily streak, task list and referral data, all rendered from the server. */
   server: ServerRewards | null;
 };
-type ServerTask = { id: string; title: string; text: string; reward: number; progress: number; goal: number; claimed: boolean; verified: boolean; repeatable?: boolean };
+type Reward = { amount: number; currency: Currency };
+type ServerTask = { id: string; title: string; text: string; reward: number; currency: Currency; rewards: Reward[]; progress: number; goal: number; claimed: boolean; verified: boolean; repeatable?: boolean; link?: string };
 type ServerRewards = {
-  daily: { claimed_today: boolean; streak_day: number; rewards: number[] };
+  daily: { claimed_today: boolean; streak_day: number; rewards: Reward[]; next_claim_at: string };
   tasks: ServerTask[];
-  referral: { link: string; invited: number; activated: number; earned: number };
+  referral: { link: string; invited: number; activated: number; earned: number; earned_energy: number };
 };
-type Me = ServerRewards & {
-  plan: PlanId; plan_until: string | null; adult_confirmed: boolean; coins: number; owned: string[];
-  usage: { date: string; messages_used: number; messages_limit: number | null };
-  message_pack: number; claimed_tasks: string[]; messages_total: number;
+type Economy = { energy: number; coins: number; regen: { cap: number; interval_seconds: number; next_in_seconds: number } };
+type Me = ServerRewards & Economy & {
+  adult_confirmed: boolean; bot_username?: string; settings?: { initiative: boolean }; owned: string[]; claimed_tasks: string[]; messages_total: number; photo_unlocks: Record<string, number[]>;
 };
 type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
-type InvoiceProduct = "messages_30" | "unlimited_day" | "premium_month" | "plan_basic" | "plan_premium" | "plan_vip" | "plan_elite" | "plan_ultimate" | "plan_basic_year" | "plan_premium_year" | "plan_vip_year" | "plan_elite_year" | "plan_ultimate_year" | "coins_100" | "coins_500" | "coins_1200";
 type TelegramUser = { id?: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
 type TelegramWebApp = {
-  ready?: () => void; expand?: () => void; initData?: string; initDataUnsafe?: { user?: TelegramUser };
+  ready?: () => void; expand?: () => void; initData?: string; initDataUnsafe?: { user?: TelegramUser; start_param?: string };
   safeAreaInset?: { top: number; bottom: number; left: number; right: number };
   contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
-  onEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
-  offEvent?: (event: "safeAreaChanged" | "contentSafeAreaChanged", callback: () => void) => void;
+  onEvent?: (event: string, callback: () => void) => void;
+  offEvent?: (event: string, callback: () => void) => void;
   close?: () => void;
   openTelegramLink?: (url: string) => void;
   openInvoice?: (url: string, callback: (status: "paid" | "cancelled" | "failed" | "pending") => void) => void;
+  addToHomeScreen?: () => void;
+  checkHomeScreenStatus?: (callback: (status: "unsupported" | "unknown" | "added" | "missed") => void) => void;
+  requestWriteAccess?: (callback: (allowed: boolean) => void) => void;
   HapticFeedback?: { impactOccurred?: (style: "light" | "medium") => void; notificationOccurred?: (type: "success" | "error") => void };
 };
 
 declare global { interface Window { Telegram?: { WebApp?: TelegramWebApp } } }
 
-const STORE_KEY = "tvoyaaibot:product:v5";
+const STORE_KEY = "tvoyaaibot:product:v6";
 const GUEST_NOTICE = "Откройте приложение в Telegram, чтобы начать общение";
 const AGE_KEY = "tvoya:age_ok";
 const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
-const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "mature", model: "qwen", style: "standard" });
 const initialState = (): AppState => ({
-  coins: 0, plan: "free", planUntil: 0, pairs: [], configs: {}, owned: [], dailyClaim: "", claimed: [],
-  settings: { initiative: true, photos: true, rpg: false, noHints: false },
-  usage: { date: today(), messages: 0, photos: 0, voices: 0, videos: 0 },
-  messageLimit: planById.free.messageLimit, messagePack: 0, adultConfirmed: false, messagesTotal: 0, server: null,
+  pairs: [], configs: {}, settings: { initiative: true, photos: true, rpg: false, noHints: false },
+  energy: 0, coins: 0, regenAt: 0, regenCap: 20, regenInterval: 1800, owned: [], claimed: [], adultConfirmed: false, messagesTotal: 0, photoUnlocks: {}, server: null,
 });
+const regenAtOf = (regen: Economy["regen"]) => (regen.next_in_seconds > 0 ? Date.now() + regen.next_in_seconds * 1000 : 0);
+const currencyLabel = (currency: Currency) => (currency === "energy" ? "энергии" : "монет");
+const rewardText = (reward: Reward) => `${reward.amount} ${currencyLabel(reward.currency)}`;
+/** Whole minutes (at least 1) until a timestamp. */
+const minutesUntil = (at: number, now: number) => Math.max(1, Math.ceil((at - now) / 60000));
+/** «5ч 20м» / «20м». */
+const hoursMinutes = (ms: number) => { const total = Math.max(1, Math.ceil(ms / 60000)); const h = Math.floor(total / 60); const m = total % 60; return h ? `${h}ч ${m}м` : `${m}м`; };
 
 async function callApi<T = object>(path: string, body: Record<string, unknown> = {}): Promise<ApiResult<T>> {
   const initData = window.Telegram?.WebApp?.initData || "";
@@ -135,8 +140,14 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [typing, setTyping] = useState(false);
   const [shopFilter, setShopFilter] = useState<Set<ShopCategory>>(new Set(shopCategories.map((item) => item.id)));
-  const [billing, setBilling] = useState<BillingPeriod>("month");
-  const [paying, setPaying] = useState<InvoiceProduct | null>(null);
+  const [shopTab, setShopTab] = useState<ShopTab>("packs");
+  const botUsername = useRef("TvoyaAIbot");
+  const [selectedPack, setSelectedPack] = useState("pack_romance");
+  const [paying, setPaying] = useState(false);
+  const [energyOut, setEnergyOut] = useState(false);
+  const [homeStatus, setHomeStatus] = useState<"hidden" | "idle" | "added">("hidden");
+  const [localDone, setLocalDone] = useState<Set<string>>(new Set());
+  const [now, setNow] = useState(0);
   const [notice, setNotice] = useState("");
   const [hydrated, setHydrated] = useState(false);
   const [user, setUser] = useState<TelegramUser>({ first_name: "Гость" });
@@ -148,22 +159,24 @@ export default function Home() {
   const active = activeId ? characterById[activeId] : undefined;
   const detail = detailId ? characterById[detailId] : undefined;
   const activeChat = activeId ? chats[activeId] : undefined;
-  const effectivePlan: PlanId = app.planUntil > Date.now() ? app.plan : "free";
-  const plan = planById[effectivePlan];
-  const remaining = app.messageLimit === null ? Infinity : Math.max(0, app.messageLimit - app.usage.messages) + app.messagePack;
+  const lowEnergy = app.energy < ENERGY_PER_MESSAGE;
 
-  const applyMe = useCallback((me: Me) => {
-    setApp((current) => ({
-      ...current, coins: me.coins, plan: me.plan, planUntil: me.plan_until ? Date.parse(me.plan_until) : 0, owned: me.owned,
-      usage: { ...current.usage, date: me.usage.date, messages: me.usage.messages_used },
-      messageLimit: me.usage.messages_limit, messagePack: me.message_pack, adultConfirmed: me.adult_confirmed,
-      dailyClaim: me.daily.claimed_today ? today() : "", claimed: me.claimed_tasks, messagesTotal: me.messages_total,
-      server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
-    }));
+  const applyEconomy = useCallback((economy: Partial<Economy>) => {
+    if (typeof economy.energy !== "number" || typeof economy.coins !== "number" || !economy.regen) return;
+    const { energy, coins, regen } = economy as Economy;
+    setApp((current) => ({ ...current, energy, coins, regenAt: regenAtOf(regen), regenCap: regen.cap, regenInterval: regen.interval_seconds }));
   }, []);
+  const applyMe = useCallback((me: Me) => {
+    applyEconomy(me);
+    setApp((current) => ({
+      ...current, settings: me.settings ? { ...current.settings, initiative: me.settings.initiative } : current.settings,
+      owned: me.owned, adultConfirmed: me.adult_confirmed, claimed: me.claimed_tasks, messagesTotal: me.messages_total,
+      photoUnlocks: me.photo_unlocks, server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
+    }));
+  }, [applyEconomy]);
   const refreshMe = useCallback(async () => {
     const result = await callApi<Me>("me");
-    if (result.ok) applyMe(result.data);
+    if (result.ok) { applyMe(result.data); if (result.data.bot_username) botUsername.current = result.data.bot_username; }
     return result.ok ? result.data : null;
   }, [applyMe]);
   const requireTelegram = () => { if (guest) { toast(GUEST_NOTICE); return false; } return true; };
@@ -183,6 +196,7 @@ export default function Home() {
       document.documentElement.style.setProperty("--app-safe-bottom", `${bottom}px`);
     };
     applySafeArea();
+    const onHomeAdded = () => setHomeStatus("added");
     // telegram-web-app.js may finish loading after hydration: wait for it before deciding "guest".
     const connectTelegram = (attempt = 0) => {
       if (cancelled) return;
@@ -190,10 +204,20 @@ export default function Home() {
       if (!candidate?.initData && attempt < 60) { window.setTimeout(() => connectTelegram(attempt + 1), 50); return; }
       webApp = candidate;
       webApp?.ready?.(); webApp?.expand?.(); applySafeArea();
+      // Bot buttons open «?tab=shop» / «?tab=exchange» (or startapp=shop) straight on the shop.
+      try {
+        const wanted = new URLSearchParams(window.location.search).get("tab") || webApp?.initDataUnsafe?.start_param;
+        if (wanted === "shop" || wanted === "exchange") { setShopTab(wanted === "exchange" ? "exchange" : "packs"); setSection("shop"); }
+      } catch { /* malformed URL */ }
       if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
       webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
       if (webApp?.initData) {
         setGuest(false);
+        if (typeof webApp.addToHomeScreen === "function") {
+          if (typeof webApp.checkHomeScreenStatus === "function") webApp.checkHomeScreenStatus((status) => setHomeStatus(status === "unsupported" ? "hidden" : status === "added" ? "added" : "idle"));
+          else setHomeStatus("idle");
+          webApp.onEvent?.("homeScreenAdded", onHomeAdded);
+        }
         void refreshMe().then((me) => {
           let ageOk = false;
           try { ageOk = localStorage.getItem(AGE_KEY) === "1"; } catch { /* storage unavailable */ }
@@ -211,14 +235,24 @@ export default function Home() {
     } catch { /* Device-local data can safely reset. */ }
     try { setAgeState(localStorage.getItem(AGE_KEY) === "1" ? "ok" : "ask"); } catch { setAgeState("ask"); }
     setHydrated(true);
-    return () => { cancelled = true; webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); };
+    return () => { cancelled = true; webApp?.offEvent?.("safeAreaChanged", applySafeArea); webApp?.offEvent?.("contentSafeAreaChanged", applySafeArea); webApp?.offEvent?.("homeScreenAdded", onHomeAdded); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { if (hydrated) localStorage.setItem(STORE_KEY, JSON.stringify({ pairs: app.pairs, configs: app.configs, settings: app.settings })); }, [app.pairs, app.configs, app.settings, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(CHAT_KEY, JSON.stringify(chats)); }, [chats, hydrated]);
   useEffect(() => { if (hydrated) localStorage.setItem(FAVORITE_KEY, JSON.stringify([...favorites])); }, [favorites, hydrated]);
+  // Clock for countdowns; when the next free energy point is due, re-read the balance from the server.
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 20000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!hydrated || guest || !app.regenAt || now < app.regenAt || app.energy >= app.regenCap) return;
+    void refreshMe();
+  }, [now, app.regenAt, app.energy, app.regenCap, hydrated, guest, refreshMe]);
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }); }, [activeChat?.messages.length, typing]);
-  useEffect(() => { document.body.style.overflow = detailId || activeId || filterOpen ? "hidden" : ""; return () => { document.body.style.overflow = ""; }; }, [detailId, activeId, filterOpen]);
+  useEffect(() => { document.body.style.overflow = detailId || activeId || filterOpen || energyOut ? "hidden" : ""; return () => { document.body.style.overflow = ""; }; }, [detailId, activeId, filterOpen, energyOut]);
 
   const filtered = useMemo(() => characters.filter((character) => {
     const text = `${character.name} ${character.subtitle} ${character.types.join(" ")} ${character.traits.join(" ")}`.toLowerCase();
@@ -230,13 +264,11 @@ export default function Home() {
   const chatList = useMemo(() => Object.values(chats).filter((chat) => chat.messages.length).sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
   const openDetail = (character: Character) => { setDetailId(character.id); setDraftConfig(app.configs[character.id] || defaultConfig()); };
   const go = (next: Section) => { setSection(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const goShop = (tab: ShopTab = "packs") => { setShopTab(tab); setDetailId(null); setActiveId(null); setEnergyOut(false); go("shop"); };
   const toast = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3500); };
   const toggleFavorite = (id: string) => setFavorites((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; });
 
   function addPair(character: Character, cfg: PairConfig = draftConfig): boolean {
-    if (!app.pairs.includes(character.id) && app.pairs.length >= planById[effectivePlan].characterLimit) {
-      toast("Лимит пар на вашем тарифе исчерпан"); setDetailId(null); go("plans"); return false;
-    }
     setApp((current) => ({ ...current, pairs: current.pairs.includes(character.id) ? current.pairs : [...current.pairs, character.id], configs: { ...current.configs, [character.id]: cfg } }));
     window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
     toast(`${character.name} добавлена в пары`);
@@ -262,7 +294,7 @@ export default function Home() {
     event.preventDefault();
     if (!active || !message.trim() || typing) return;
     if (!requireTelegram()) return;
-    if (remaining <= 0) { go("plans"); setActiveId(null); return; }
+    if (lowEnergy) { setEnergyOut(true); return; }
     const text = message.trim();
     const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now() };
     const messages = [...(activeChat?.messages || []), mine];
@@ -270,7 +302,7 @@ export default function Home() {
     setMessage(""); setTyping(true);
     const wait = new Promise((resolve) => window.setTimeout(resolve, 900 + Math.random() * 900));
     const config = app.configs[active.id] || defaultConfig();
-    const result = await callApi<{ reply?: string; usage?: Me["usage"]; message_pack?: number }>("chat", {
+    const result = await callApi<{ reply?: string } & Partial<Economy>>("chat", {
       characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
       storyId: storyOf(active, config)?.id, scenario: active.scenario,
       messages: messages.map(({ role, content }) => ({ role, content })),
@@ -279,16 +311,16 @@ export default function Home() {
       await wait;
       const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now() };
       setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
-      const usage = result.data.usage;
-      if (usage) setApp((current) => ({ ...current, messageLimit: usage.messages_limit, messagePack: result.data.message_pack ?? current.messagePack, usage: { ...current.usage, date: usage.date, messages: usage.messages_used }, messagesTotal: current.messagesTotal + 1 }));
+      applyEconomy(result.data);
+      setApp((current) => ({ ...current, messagesTotal: current.messagesTotal + 1 }));
+      if (typeof result.data.energy === "number" && result.data.energy < ENERGY_PER_MESSAGE) setEnergyOut(true);
     } else {
       // Nothing was charged: take the message back so the user can retry.
       setChats((current) => ({ ...current, [active.id]: { ...(current[active.id] || { characterId: active.id }), updatedAt: Date.now(), messages: (current[active.id]?.messages || []).filter((item) => item.id !== mine.id) } }));
       setMessage(text);
       const code = result.data.code;
-      if (code === "limit") { void refreshMe(); setActiveId(null); go("plans"); toast("Лимит сообщений на сегодня закончился"); }
+      if (code === "energy") { applyEconomy(result.data); setEnergyOut(true); }
       else if (code === "adult_required") setAdultOpen(true);
-      else if (code === "plan_required") { setActiveId(null); go("plans"); toast(result.data.error || "Нужен другой тариф"); }
       else toast(result.data.error || "Не удалось получить ответ");
     }
     setTyping(false);
@@ -315,42 +347,63 @@ export default function Home() {
 
   async function claimDaily() {
     if (!requireTelegram()) return;
-    if (app.server?.daily.claimed_today) return toast("Бонус сегодня уже получен");
-    const result = await callApi<{ coins?: number; reward?: number; streak_day?: number }>("daily");
-    if (result.ok && typeof result.data.coins === "number") {
-      const { coins, reward, streak_day } = result.data;
+    if (app.server?.daily.claimed_today) return toast("Подарок сегодня уже получен");
+    const result = await callApi<Partial<Economy> & { reward?: Reward; streak_day?: number }>("daily");
+    if (result.ok && result.data.reward) {
+      const { reward, streak_day } = result.data;
+      applyEconomy(result.data);
       setApp((current) => ({
-        ...current, coins: coins as number, dailyClaim: today(),
+        ...current,
         server: current.server ? { ...current.server, daily: { ...current.server.daily, claimed_today: true, streak_day: streak_day ?? current.server.daily.streak_day } } : current.server,
       }));
-      toast(`Получено ${reward} монет`);
+      void refreshMe(); // next_claim_at for the countdown
+      toast(`Получено ${rewardText(reward)}`);
     } else {
       if (result.data.code === "already_claimed") void refreshMe();
-      toast(result.data.error || "Не удалось получить бонус");
+      toast(result.data.error || "Не удалось получить подарок");
     }
   }
 
-  async function claimTask(id: string, reward: number, ready: boolean) {
-    if (!ready || app.claimed.includes(id) || !requireTelegram()) return;
-    const progress = id === "favorite" ? favorites.size : id === "pair" ? app.pairs.length : app.messagesTotal;
-    const result = await callApi<{ coins?: number; reward?: number; claimed_tasks?: string[] }>("tasks/claim", { taskId: id, progress });
-    if (result.ok && typeof result.data.coins === "number") {
-      const { coins, claimed_tasks } = result.data;
+  async function claimTask(id: string, override?: number) {
+    if (app.claimed.includes(id) || !requireTelegram()) return;
+    const progress = override ?? (id === "favorite" ? favorites.size : id === "pair" ? app.pairs.length : id === "home_screen" ? (homeStatus === "added" ? 1 : 0) : id === "notifications" ? (localDone.has(id) ? 1 : 0) : id === "channel" ? 1 : app.messagesTotal);
+    const result = await callApi<Partial<Economy> & { reward?: Reward; claimed_tasks?: string[] }>("tasks/claim", { taskId: id, progress });
+    if (result.ok && result.data.reward) {
+      const { claimed_tasks, reward } = result.data;
+      applyEconomy(result.data);
       setApp((current) => ({
-        ...current, coins: coins as number, claimed: claimed_tasks || [...current.claimed, id],
+        ...current, claimed: claimed_tasks || [...current.claimed, id],
         server: current.server ? { ...current.server, tasks: current.server.tasks.map((task) => (task.id === id ? { ...task, claimed: true } : task)) } : current.server,
       }));
-      toast(`Получено ${result.data.reward ?? reward} монет`);
+      toast(`Получено ${rewardText(reward)}`);
     } else {
       if (result.data.code === "already_claimed") void refreshMe();
       toast(result.data.error || "Не удалось получить награду");
     }
   }
 
-  async function buyShopItem(id: string, price: number, required: PlanId) {
-    if (!hasPlan(effectivePlan, required)) { go("plans"); return toast(`Нужен тариф ${planById[required].name}`); }
+  /** Client-side actions of the one-time tasks that need a Telegram prompt before the claim. */
+  function taskAction(id: string) {
+    if (!requireTelegram()) return;
+    const webApp = window.Telegram?.WebApp;
+    if (id === "home_screen") {
+      if (homeStatus === "added") return void claimTask(id);
+      if (webApp?.addToHomeScreen) webApp.addToHomeScreen(); else toast("Эта версия Telegram не поддерживает ярлыки");
+    } else if (id === "notifications") {
+      if (!webApp?.requestWriteAccess) return toast("Эта версия Telegram не поддерживает разрешение");
+      webApp.requestWriteAccess((allowed) => {
+        if (allowed) { setLocalDone((value) => new Set(value).add(id)); void claimTask(id, 1); }
+        else toast("Разрешение не выдано");
+      });
+    } else if (id === "channel") {
+      const link = app.server?.tasks.find((task) => task.id === "channel")?.link;
+      if (link) { if (webApp?.openTelegramLink) webApp.openTelegramLink(link); else window.open(link, "_blank", "noopener"); }
+    }
+  }
+
+  async function buyShopItem(id: string, price: number) {
     if (app.owned.includes(id)) return toast("Уже в коллекции");
-    if (app.coins < price) return toast("Не хватает монет — пополни баланс в профиле");
+    if (app.coins < price) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
     if (!requireTelegram()) return;
     const result = await callApi<{ coins?: number; owned?: string[] }>("shop/buy", { itemId: id });
     if (result.ok && typeof result.data.coins === "number") {
@@ -363,40 +416,65 @@ export default function Home() {
     }
   }
 
-  async function pay(productId: InvoiceProduct) {
+  async function unlockPhoto(characterId: string, index: number) {
     if (!requireTelegram()) return;
-    setPaying(productId);
+    if (app.coins < PHOTO_UNLOCK_COST) { toast(`Нужно ${PHOTO_UNLOCK_COST} монет`); return goShop("packs"); }
+    const result = await callApi<{ coins?: number; photo_unlocks?: Record<string, number[]> }>("photo/unlock", { characterId, index });
+    if (result.ok && typeof result.data.coins === "number") {
+      const { coins, photo_unlocks } = result.data;
+      setApp((current) => ({ ...current, coins: coins as number, photoUnlocks: photo_unlocks ?? current.photoUnlocks }));
+    } else {
+      if (result.data.code === "owned" || result.data.code === "coins") void refreshMe();
+      toast(result.data.error || "Не удалось открыть фото");
+    }
+  }
+
+  async function exchange(amount: number) {
+    if (!requireTelegram()) return;
+    if (amount < 1 || amount > app.coins) return toast("Не хватает монет");
+    const result = await callApi<Partial<Economy> & { gained_energy?: number }>("exchange", { coins: amount });
+    if (result.ok && typeof result.data.energy === "number") {
+      applyEconomy(result.data);
+      toast(`Получено ${result.data.gained_energy ?? amount * COINS_TO_ENERGY} энергии`);
+    } else {
+      if (result.data.code === "coins") void refreshMe();
+      toast(result.data.error || "Не удалось обменять");
+    }
+  }
+
+  async function pay(packId: string) {
+    if (!requireTelegram()) return;
+    setPaying(true);
     try {
-      const result = await callApi<{ url?: string }>("invoice", { product: productId });
+      const result = await callApi<{ url?: string }>("invoice", { product: packId });
       if (!result.ok || !result.data.url) throw new Error(result.data.error || "Счёт недоступен");
       const url = result.data.url;
       const webApp = window.Telegram?.WebApp;
-      if (!webApp?.openInvoice) { window.open(url, "_blank", "noopener,noreferrer"); toast("Счёт открыт в Telegram"); setPaying(null); return; }
+      if (!webApp?.openInvoice) { window.open(url, "_blank", "noopener,noreferrer"); toast("Счёт открыт в Telegram"); setPaying(false); return; }
       webApp.openInvoice(url, (status) => {
         if (status === "paid") {
-          toast("Оплата получена — обновляю доступ"); webApp.HapticFeedback?.notificationOccurred?.("success");
+          toast("Оплата получена — обновляю баланс"); webApp.HapticFeedback?.notificationOccurred?.("success");
           void waitForGrant();
         } else if (status === "failed") toast("Telegram не смог завершить оплату");
-        setPaying(null);
+        setPaying(false);
       });
-    } catch (error) { toast(error instanceof Error ? error.message : "Не удалось создать счёт"); setPaying(null); }
+    } catch (error) { toast(error instanceof Error ? error.message : "Не удалось создать счёт"); setPaying(false); }
   }
 
   /** The bot grants the purchase asynchronously after successful_payment: poll /me for ~5 seconds. */
   async function waitForGrant() {
-    const before = `${app.plan}|${app.planUntil}|${app.coins}|${app.messagePack}`;
+    const before = `${app.energy}|${app.coins}`;
     for (let attempt = 0; attempt < 5; attempt++) {
       await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 800 : 1100));
       const me = await refreshMe();
-      if (me && `${me.plan}|${me.plan_until ? Date.parse(me.plan_until) : 0}|${me.coins}|${me.message_pack}` !== before) { toast("Доступ активирован"); return; }
+      if (me && `${me.energy}|${me.coins}` !== before) { toast("Баланс пополнен"); return; }
     }
   }
   const nav: { id: Section; icon: IconId; label: string }[] = [
     { id: "feed", icon: "home", label: "Лента" },
-    { id: "pairs", icon: "chats", label: "Пары" },
+    { id: "pairs", icon: "chats", label: "Чаты" },
     { id: "shop", icon: "bag", label: "Магазин" },
     { id: "tasks", icon: "tasks", label: "Задания" },
-    { id: "plans", icon: "crown", label: "Тарифы" },
     { id: "profile", icon: "user", label: "Профиль" },
   ];
 
@@ -408,19 +486,8 @@ export default function Home() {
           <span>TvoyaAIbot</span>
           <small>18+</small>
         </div>
-        <button className="plan-button" onClick={() => go("plans")}>
-          <AppIcon id={plan.icon} size={16} />
-          {plan.name}
-        </button>
       </header>
-      <ResourceDock
-        coins={app.coins}
-        messages={remaining}
-        photos={Math.max(0, plan.photoLimit - app.usage.photos)}
-        voices={Math.max(0, plan.voiceLimit - app.usage.voices)}
-        videos={Math.max(0, plan.videoLimit - app.usage.videos)}
-        onCoins={() => go("profile")}
-      />
+      <ResourceDock energy={app.energy} coins={app.coins} onEnergy={() => goShop("packs")} onCoins={() => goShop("exchange")} />
       {notice && (
         <button className="toast" role="status" onClick={() => setNotice("")}>
           {notice}
@@ -444,7 +511,7 @@ export default function Home() {
           openFilters={() => setFilterOpen(true)}
           openDetail={openDetail}
           toggleFavorite={toggleFavorite}
-          goPlans={() => go("plans")}
+          goShop={() => goShop("packs")}
           guest={guest}
           selectedTypes={selectedTypes}
           onToggleType={(type) => setSelectedTypes((value) => { const next = new Set(value); next.has(type) ? next.delete(type) : next.add(type); return next; })}
@@ -454,36 +521,35 @@ export default function Home() {
         />
       )}
       {section === "pairs" && (
-        <PairsScreen pairIds={app.pairs} chats={chatList} configs={app.configs} onOpen={openDetail} onChat={(id) => setActiveId(id)} onCatalog={() => go("feed")} />
+        <PairsScreen pairIds={app.pairs} chats={chatList} onOpen={openDetail} onChat={(id) => setActiveId(id)} onCatalog={() => go("feed")} />
       )}
       {section === "shop" && (
         <ShopScreen
+          energy={app.energy}
+          coins={app.coins}
+          tab={shopTab}
+          setTab={setShopTab}
+          selectedPack={selectedPack}
+          onSelectPack={setSelectedPack}
+          paying={paying}
+          onPay={() => pay(selectedPack)}
+          onExchange={exchange}
           filters={shopFilter}
           owned={app.owned}
-          currentPlan={effectivePlan}
-          coins={app.coins}
           onFilter={(id) => setShopFilter((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; })}
           onBuy={buyShopItem}
-          onCoins={() => go("profile")}
         />
       )}
-      {section === "tasks" && <TasksScreen app={app} chatCount={app.messagesTotal} favorites={favorites.size} onDaily={claimDaily} onClaim={claimTask} onNotice={toast} />}
-      {section === "plans" && (
-        <PlansScreen
-          billing={billing}
-          currentPlan={effectivePlan}
-          paying={paying}
-          setBilling={setBilling}
-          onBuy={(id) => pay(`plan_${id}${billing === "year" ? "_year" : ""}` as InvoiceProduct)}
-        />
-      )}
+      {section === "tasks" && <TasksScreen app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} />}
       {section === "profile" && (
         <ProfileScreen
           user={user}
           app={app}
-          plan={plan}
-          onToggle={(key) => setApp((current) => ({ ...current, settings: { ...current.settings, [key]: !current.settings[key] } }))}
-          onCoins={(amount) => pay(amount === 100 ? "coins_100" : amount === 500 ? "coins_500" : "coins_1200")}
+          onToggle={(key) => {
+            if (key === "initiative" && !guest) void callApi("settings", { initiative: !app.settings.initiative });
+            setApp((current) => ({ ...current, settings: { ...current.settings, [key]: !current.settings[key] } }));
+          }}
+          onShop={() => goShop("packs")}
           onNotice={toast}
         />
       )}
@@ -499,7 +565,8 @@ export default function Home() {
       {detail && (
         <CharacterSheet
           character={detail}
-          currentPlan={effectivePlan}
+          unlocked={app.photoUnlocks[detail.id] ?? []}
+          coins={app.coins}
           config={draftConfig}
           paired={app.pairs.includes(detail.id)}
           favorite={favorites.has(detail.id)}
@@ -509,7 +576,13 @@ export default function Home() {
           onPair={() => addPair(detail)}
           onChat={() => enterChat(detail)}
           onStart={(story) => enterChat(detail, { ...draftConfig, storyId: story.id, scenario: Math.max(0, (stories[detail.id] || []).indexOf(story)) })}
-          onPlans={() => { setDetailId(null); go("plans"); }}
+          onTelegram={(story) => {
+            if (!requireTelegram()) return;
+            const webApp = window.Telegram?.WebApp;
+            webApp?.openTelegramLink?.(`https://t.me/${botUsername.current}?start=story_${detail.id}__${story.id}`);
+            webApp?.close?.();
+          }}
+          onUnlock={(index) => unlockPhoto(detail.id, index)}
         />
       )}
       {active && (
@@ -519,13 +592,24 @@ export default function Home() {
           chat={activeChat}
           typing={typing}
           message={message}
-          remaining={remaining}
+          energy={app.energy}
           onMessage={setMessage}
           onSubmit={submit}
           onClose={() => setActiveId(null)}
           onProfile={() => openDetail(active)}
-          onPlans={() => { setActiveId(null); go("plans"); }}
+          onEnergy={() => (lowEnergy ? setEnergyOut(true) : goShop("packs"))}
           listRef={listRef}
+        />
+      )}
+      {energyOut && active && (
+        <EnergySheet
+          energy={app.energy}
+          coins={app.coins}
+          regenAt={app.regenAt}
+          now={now}
+          onShop={() => goShop("packs")}
+          onExchange={() => goShop("exchange")}
+          onClose={() => setEnergyOut(false)}
         />
       )}
       {adultOpen && (
@@ -567,34 +651,27 @@ export default function Home() {
 
 const stagger = (index: number) => ({ "--i": Math.min(index, 7) }) as React.CSSProperties;
 
-function ResourceDock({ coins, messages, photos, voices, videos, onCoins }: { coins: number; messages: number; photos: number; voices: number; videos: number; onCoins: () => void }) {
-  const items: { icon: IconId; value: string | number; label: string }[] = [
-    { icon: "message", value: messages === Infinity ? "∞" : messages, label: "Сообщения" },
-    { icon: "image", value: photos, label: "Фото" },
-    { icon: "mic", value: voices, label: "Голосовые" },
-    { icon: "video", value: videos, label: "Видео" },
-  ];
+function ResourceDock({ energy, coins, onEnergy, onCoins }: { energy: number; coins: number; onEnergy: () => void; onCoins: () => void }) {
   return (
     <div className="resource-dock">
-      <button className="dock-coins" onClick={onCoins} aria-label={`Монеты: ${coins}. Пополнить`}>
+      <button className="dock-coins" onClick={onEnergy} aria-label={`Энергия: ${energy}. Пополнить`}>
+        <BoltIcon size={16} />
+        <b>{energy}</b>
+        <AppIcon id="plus" size={14} />
+      </button>
+      <button className="dock-coins" onClick={onCoins} aria-label={`Монеты: ${coins}. Обменять на энергию`}>
         <CoinIcon size={16} />
         <b>{coins}</b>
         <AppIcon id="plus" size={14} />
       </button>
-      {items.map((item) => (
-        <span key={item.icon} title={item.label} aria-label={`${item.label}: ${item.value}`}>
-          <AppIcon id={item.icon} size={16} />
-          <b>{item.value}</b>
-        </span>
-      ))}
     </div>
   );
 }
 
-function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goPlans, guest, selectedTypes, onToggleType, onClearTypes, onReply, onStory }: {
+function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, goShop, guest, selectedTypes, onToggleType, onClearTypes, onReply, onStory }: {
   filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; filterCount: number; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
-  openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goPlans: () => void; guest: boolean;
+  openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; goShop: () => void; guest: boolean;
   selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearTypes: () => void; onReply: (c: Character) => void; onStory: (c: Character, story: Story) => void;
 }) {
   const tabs: { id: CategoryFilter; label: string }[] = [
@@ -608,8 +685,8 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, filterCount, 
       {guest && <p className="plan-note" role="status">{GUEST_NOTICE}</p>}
       <FeaturedHero onOpen={openDetail} onReply={onReply} />
       <InboxBlock onOpen={onStory} />
-      <button className="offer-link" onClick={goPlans}>
-        <span>Premium со скидкой — только 24 часа</span>
+      <button className="offer-link" onClick={goShop}>
+        <span>Пакет «Роман» — хит: 600 энергии и 200 монет</span>
         <AppIcon id="chevronRight" size={16} />
       </button>
       <section className="online-block" aria-label="Сейчас онлайн">
@@ -793,11 +870,11 @@ function CharacterCard({ character, index, online, favorite, onFavorite, onOpen 
   );
 }
 
-function PairsScreen({ pairIds, chats, configs, onOpen, onChat, onCatalog }: { pairIds: string[]; chats: ChatRecord[]; configs: PairMap; onOpen: (c: Character) => void; onChat: (id: string) => void; onCatalog: () => void }) {
+function PairsScreen({ pairIds, chats, onOpen, onChat, onCatalog }: { pairIds: string[]; chats: ChatRecord[]; onOpen: (c: Character) => void; onChat: (id: string) => void; onCatalog: () => void }) {
   return (
     <section className="screen">
       <div className="title-row">
-        <h1>Мои пары</h1>
+        <h1>Чаты</h1>
         <button className="tool-button" onClick={onCatalog}>
           <AppIcon id="plus" size={16} />
           Каталог
@@ -816,7 +893,6 @@ function PairsScreen({ pairIds, chats, configs, onOpen, onChat, onCatalog }: { p
                   <span>
                     <b>{c.name}, {c.age}</b>
                     <small>{chat?.messages.at(-1)?.content || c.opening}</small>
-                    <em>{models.find((model) => model.id === (configs[id]?.model || "qwen"))?.name}</em>
                   </span>
                   <AppIcon id="chevronRight" size={18} />
                 </button>
@@ -829,25 +905,71 @@ function PairsScreen({ pairIds, chats, configs, onOpen, onChat, onCatalog }: { p
           })}
         </div>
       ) : (
-        <Empty icon="heart" title="Пока нет пар" text="Выбери персонажа, сценарий и стиль общения" action={onCatalog} button="Найти компаньона" />
+        <Empty icon="heart" title="Пока нет чатов" text="Выбери персонажа, историю и стиль общения" action={onCatalog} button="Найти компаньона" />
       )}
     </section>
   );
 }
 
-function ShopScreen({ filters, owned, currentPlan, coins, onFilter, onBuy, onCoins }: { filters: Set<ShopCategory>; owned: string[]; currentPlan: PlanId; coins: number; onFilter: (id: ShopCategory) => void; onBuy: (id: string, price: number, required: PlanId) => void; onCoins: () => void }) {
+function ShopScreen({ energy, coins, tab, setTab, selectedPack, onSelectPack, paying, onPay, onExchange, filters, owned, onFilter, onBuy }: {
+  energy: number; coins: number; tab: ShopTab; setTab: (tab: ShopTab) => void; selectedPack: string; onSelectPack: (id: string) => void; paying: boolean; onPay: () => void;
+  onExchange: (amount: number) => void; filters: Set<ShopCategory>; owned: string[]; onFilter: (id: ShopCategory) => void; onBuy: (id: string, price: number) => void;
+}) {
+  const [amount, setAmount] = useState(1);
+  const chosen = packs.find((pack) => pack.id === selectedPack) ?? packs[0];
+  const maxAmount = Math.max(1, coins);
+  const safeAmount = Math.min(Math.max(1, amount), maxAmount);
   return (
     <section className="screen">
-      <div className="title-row">
-        <h1>Магазин</h1>
-        <button className="tool-button" onClick={onCoins}>
-          <CoinIcon size={16} />
-          {coins}
-          <AppIcon id="plus" size={14} />
-        </button>
+      <div className="title-row"><h1>Магазин</h1></div>
+      <div className="balance-head" aria-label="Баланс">
+        <span><BoltIcon size={20} /><b>{energy}</b><small>энергия</small></span>
+        <span><CoinIcon size={20} /><b>{coins}</b><small>монеты</small></span>
       </div>
+      <div className="segmented" role="tablist" aria-label="Раздел магазина">
+        <button role="tab" aria-selected={tab === "packs"} className={tab === "packs" ? "active" : ""} onClick={() => setTab("packs")}>Пакеты</button>
+        <button role="tab" aria-selected={tab === "exchange"} className={tab === "exchange" ? "active" : ""} onClick={() => setTab("exchange")}>Обмен</button>
+      </div>
+      {tab === "packs" ? (
+        <>
+          <div className="pack-list" role="radiogroup" aria-label="Пакеты">
+            {packs.map((pack, index) => (
+              <button key={pack.id} role="radio" aria-checked={pack.id === chosen.id} className={pack.id === chosen.id ? "pack-row active" : "pack-row"} style={stagger(index)} onClick={() => onSelectPack(pack.id)}>
+                <span className="pack-main">
+                  <b>{pack.name}{pack.badge && <em>{pack.badge}</em>}</b>
+                  <small>
+                    <BoltIcon size={14} /> {pack.energy}
+                    <CoinIcon size={14} /> {pack.coins}
+                  </small>
+                </span>
+                <span className="pack-price">{pack.stars} <StarIcon size={16} /></span>
+              </button>
+            ))}
+          </div>
+          <button className="primary pay-button" disabled={paying} onClick={onPay}>
+            {paying ? "Открываю счёт…" : <>Оплатить {chosen.stars} <StarIcon size={16} /></>}
+          </button>
+          <p className="shop-caption">Энергия — общение · Монеты — фото</p>
+        </>
+      ) : (
+        <article className="exchange-card">
+          <h2>Обмен монет на энергию</h2>
+          <p>1 монета = {COINS_TO_ENERGY} энергии. Обратный обмен недоступен.</p>
+          <div className="stepper" role="group" aria-label="Количество монет">
+            <button aria-label="Меньше" disabled={safeAmount <= 1} onClick={() => setAmount(Math.max(1, safeAmount - 1))}><AppIcon id="back" size={18} /></button>
+            <span><CoinIcon size={18} /><b>{safeAmount}</b></span>
+            <button aria-label="Больше" disabled={safeAmount >= maxAmount || coins === 0} onClick={() => setAmount(Math.min(maxAmount, safeAmount + 1))}><AppIcon id="chevronRight" size={18} /></button>
+          </div>
+          <div className="exchange-quick">
+            {[10, 50].filter((value) => value <= coins).map((value) => <button key={value} className="chip" onClick={() => setAmount(value)}>{value}</button>)}
+            {coins > 1 && <button className="chip" onClick={() => setAmount(coins)}>Все</button>}
+          </div>
+          <p className="exchange-result">Получишь <BoltIcon size={16} /> <b>+{safeAmount * COINS_TO_ENERGY}</b></p>
+          <button className="primary" disabled={coins < 1} onClick={() => { onExchange(safeAmount); setAmount(1); }}>{coins < 1 ? "Нет монет" : "Обменять"}</button>
+        </article>
+      )}
       <div className="shop-filters">
-        <h2>Категории</h2>
+        <h2>Предметы за монеты</h2>
         <div className="chip-row">
           {shopCategories.map((cat) => (
             <button key={cat.id} className={filters.has(cat.id) ? "chip active" : "chip"} aria-pressed={filters.has(cat.id)} onClick={() => onFilter(cat.id)}>
@@ -859,24 +981,20 @@ function ShopScreen({ filters, owned, currentPlan, coins, onFilter, onBuy, onCoi
       </div>
       <div className="shop-grid">
         {shopItems.filter((item) => filters.has(item.category)).map((item, index) => {
-          const locked = !hasPlan(currentPlan, item.required);
           const isOwned = owned.includes(item.id);
           return (
             <article key={item.id} style={stagger(index)}>
               <div className="shop-art"><AppIcon id={item.art} size={36} /></div>
               <h2>{item.title}</h2>
               <p>{item.description}</p>
-              {item.required !== "free" && <small className="shop-plan">Тариф {planById[item.required].name}</small>}
               {item.preview && (
                 <small className="shop-preview">
                   <AppIcon id="eye" size={12} /> Примерка доступна
                 </small>
               )}
-              <button className={locked ? "locked" : ""} onClick={() => onBuy(item.id, item.price, item.required)}>
+              <button disabled={isOwned} onClick={() => onBuy(item.id, item.price)}>
                 {isOwned ? (
                   <><AppIcon id="check" size={16} /> В коллекции</>
-                ) : locked ? (
-                  <><AppIcon id="lock" size={16} /> От {planById[item.required].name}</>
                 ) : (
                   <>{item.price} <CoinIcon size={16} /></>
                 )}
@@ -889,7 +1007,12 @@ function ShopScreen({ filters, owned, currentPlan, coins, onFilter, onBuy, onCoi
   );
 }
 
-const TASK_ICONS: Record<string, IconId> = { first_message: "message", messages: "message", favorite: "heart", pair: "sparkle", invite: "users" };
+const TASK_ICONS: Record<string, IconId> = { first_message: "message", messages: "message", favorite: "heart", pair: "sparkle", invite: "users", home_screen: "home", notifications: "bell", channel: "send" };
+const ACTION_LABEL: Record<string, string> = { home_screen: "Добавить", notifications: "Разрешить", channel: "Открыть канал" };
+
+function CurrencyIcon({ currency, size = 16 }: { currency: Currency; size?: number }) {
+  return currency === "energy" ? <BoltIcon size={size} /> : <CoinIcon size={size} />;
+}
 
 function copyReferral(link: string, onNotice: (text: string) => void) {
   if (!link) return onNotice("Ссылка пока недоступна");
@@ -904,43 +1027,57 @@ function shareReferral(link: string, onNotice: (text: string) => void) {
   else window.open(url, "_blank", "noopener");
 }
 
-function TasksScreen({ app, chatCount, favorites, onDaily, onClaim, onNotice }: { app: AppState; chatCount: number; favorites: number; onDaily: () => void; onClaim: (id: string, reward: number, ready: boolean) => void; onNotice: (text: string) => void }) {
+function TasksScreen({ app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: {
+  app: AppState; now: number; favorites: number; homeStatus: "hidden" | "idle" | "added"; localDone: Set<string>;
+  onDaily: () => void; onClaim: (id: string) => void; onAction: (id: string) => void; onNotice: (text: string) => void;
+}) {
   const server = app.server;
   const daily = server?.daily;
-  const rewards = daily?.rewards ?? [10, 10, 10, 10, 10, 10, 30];
+  const rewards = daily?.rewards ?? [];
   const streakDay = daily?.streak_day ?? 1;
   const claimedToday = Boolean(daily?.claimed_today);
-  const tasks = (server?.tasks ?? []).map((task) => {
-    const local = task.id === "favorite" ? favorites : task.id === "pair" ? app.pairs.length : task.id === "messages" || task.id === "first_message" ? chatCount : task.progress;
-    return { ...task, progress: task.claimed ? task.goal : task.id === "invite" ? task.progress : Math.min(local, task.goal) };
-  });
-  const available = tasks.filter((task) => !task.repeatable && !task.claimed).reduce((sum, task) => sum + task.reward, 0) + (daily && !claimedToday ? rewards[streakDay - 1] ?? 0 : 0);
+  const streak = claimedToday ? streakDay : Math.max(0, streakDay - 1);
+  const nextReward = rewards[(claimedToday ? streakDay % 7 : streakDay - 1)] ;
+  const untilNext = daily?.next_claim_at && now ? Date.parse(daily.next_claim_at) - now : 0;
+  const localProgress = (id: string, fallback: number) =>
+    id === "favorite" ? favorites : id === "pair" ? app.pairs.length : id === "messages" || id === "first_message" ? app.messagesTotal
+      : id === "home_screen" ? (homeStatus === "added" ? 1 : 0) : id === "notifications" ? (localDone.has(id) ? 1 : 0) : fallback;
+  const tasks = (server?.tasks ?? [])
+    .filter((task) => task.id !== "home_screen" || homeStatus !== "hidden")
+    .map((task) => ({ ...task, progress: task.claimed ? task.goal : task.id === "invite" ? task.progress : Math.min(localProgress(task.id, task.progress), task.goal) }));
+  const pending = { energy: 0, coins: 0 };
+  tasks.filter((task) => !task.repeatable && !task.claimed).forEach((task) => { pending[task.currency] += task.reward; });
+  if (daily && !claimedToday && rewards[streakDay - 1]) pending[rewards[streakDay - 1].currency] += rewards[streakDay - 1].amount;
   const referral = server?.referral;
   return (
     <section className="screen">
       <div className="title-row"><h1>Задания</h1></div>
       <div className="reward-summary">
-        <span>Заработано в заданиях<b><CoinIcon size={16} /> {app.coins}</b></span>
-        <span>Ещё доступно<b><AppIcon id="plus" size={14} />{available}</b></span>
+        <span>Сейчас доступно<b><BoltIcon size={16} /> +{pending.energy}<CoinIcon size={16} /> +{pending.coins}</b></span>
       </div>
       <article className="daily">
-        <h2><AppIcon id="gift" size={18} /> Ежедневный бонус</h2>
+        <h2><AppIcon id="gift" size={18} /> Ежедневный подарок</h2>
         <div className="daily-days">
-          {rewards.map((value, index) => {
+          {rewards.map((reward, index) => {
             const day = index + 1;
             const done = day < streakDay || (day === streakDay && claimedToday);
             return (
-              <span className={day === streakDay ? "active" : done ? "done" : ""} key={day}>
-                <b>{value}</b>
+              <span className={day === streakDay ? (claimedToday ? "active done" : "active") : done ? "done" : ""} key={day} aria-label={`День ${day}: ${rewardText(reward)}${done ? ", получено" : ""}`}>
+                <CurrencyIcon currency={reward.currency} size={16} />
+                <b>{reward.amount}</b>
                 {done ? <AppIcon id="check" size={12} /> : <small>День {day}</small>}
               </span>
             );
           })}
         </div>
+        <p className="daily-streak">Серия: {streak} {streak === 1 ? "день" : streak >= 2 && streak <= 4 ? "дня" : "дней"} подряд</p>
         <button onClick={onDaily} disabled={claimedToday || !daily}>
-          {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : `Получить +${rewards[streakDay - 1] ?? 10}`}
+          {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : <>Получить +{rewards[streakDay - 1]?.amount ?? 5} {rewards[streakDay - 1] && <CurrencyIcon currency={rewards[streakDay - 1].currency} />}</>}
         </button>
-        <p className="daily-note">Заходи каждый день: на 7-й день 30 монет. Пропуск дня обнуляет серию.</p>
+        {claimedToday && nextReward && untilNext > 0 && (
+          <p className="daily-note">Завтра: +{nextReward.amount} <CurrencyIcon currency={nextReward.currency} size={14} /> через {hoursMinutes(untilNext)}</p>
+        )}
+        <p className="daily-note">Пропуск дня обнуляет серию.</p>
       </article>
       <div className="task-cards">
         {tasks.map((task, index) => {
@@ -951,30 +1088,50 @@ function TasksScreen({ app, chatCount, favorites, onDaily, onClaim, onNotice }: 
                 <div>
                   <h2>{task.title}</h2>
                   <p>{task.text}</p>
-                  <b className="reward"><CoinIcon size={14} /> +{task.reward}</b>
+                  <b className="reward">{task.rewards.map((reward) => <span key={reward.currency}><CurrencyIcon currency={reward.currency} size={14} /> +{reward.amount}</span>)}</b>
                   <button className="link-chip" onClick={() => copyReferral(referral?.link ?? "", onNotice)} aria-label="Копировать ссылку">
                     <AppIcon id="link" size={14} /> <span>{referral?.link ?? "Ссылка загружается"}</span>
                   </button>
-                  <small>Приглашено: {referral?.invited ?? 0} · Активировали: {referral?.activated ?? 0} · Заработано: {referral?.earned ?? 0}</small>
+                  <small>Приглашено: {referral?.invited ?? 0} · Активировали: {referral?.activated ?? 0} · Заработано: {referral?.earned_energy ?? 0} энергии, {referral?.earned ?? 0} монет</small>
                 </div>
                 <button onClick={() => shareReferral(referral?.link ?? "", onNotice)}>Поделиться</button>
               </article>
             );
           }
           const done = task.progress >= task.goal;
+          const actionLabel = ACTION_LABEL[task.id];
+          // Telegram-prompt tasks: the action comes first, the claim follows (channel: open, then verify).
+          const needsAction = Boolean(actionLabel) && (task.id === "channel" || !done);
           return (
             <article key={task.id} style={stagger(index)}>
               <AppIcon id={TASK_ICONS[task.id] ?? "sparkle"} size={20} className="task-icon" />
               <div>
                 <h2>{task.title}</h2>
                 <p>{task.text}</p>
-                <b className="reward"><CoinIcon size={14} /> +{task.reward}</b>
-                <small>Прогресс: {task.progress}/{task.goal}</small>
-                <progress value={task.progress} max={task.goal} />
+                <b className="reward">{task.rewards.map((reward) => <span key={reward.currency}><CurrencyIcon currency={reward.currency} size={14} /> +{reward.amount}</span>)}</b>
+                {task.goal > 1 && (
+                  <>
+                    <small>Прогресс: {task.progress}/{task.goal}</small>
+                    <progress value={task.progress} max={task.goal} />
+                  </>
+                )}
               </div>
-              <button disabled={!done || task.claimed} aria-label={task.claimed ? "Получено" : done ? "Забрать награду" : "Не выполнено"} onClick={() => onClaim(task.id, task.reward, done)}>
-                {task.claimed ? <AppIcon id="check" size={16} /> : done ? "Забрать" : "В процессе"}
-              </button>
+              {task.claimed ? (
+                <button disabled aria-label="Получено"><AppIcon id="check" size={16} /></button>
+              ) : needsAction && !task.claimed ? (
+                task.id === "channel" ? (
+                  <div className="task-actions">
+                    <button onClick={() => onAction(task.id)}>{actionLabel}</button>
+                    <button onClick={() => onClaim(task.id)}>Проверить</button>
+                  </div>
+                ) : (
+                  <button onClick={() => onAction(task.id)}>{actionLabel}</button>
+                )
+              ) : (
+                <button disabled={!done} aria-label={done ? "Забрать награду" : "Не выполнено"} onClick={() => onClaim(task.id)}>
+                  {done ? "Забрать" : "В процессе"}
+                </button>
+              )}
             </article>
           );
         })}
@@ -983,61 +1140,13 @@ function TasksScreen({ app, chatCount, favorites, onDaily, onClaim, onNotice }: 
   );
 }
 
-function PlansScreen({ billing, currentPlan, paying, setBilling, onBuy }: { billing: BillingPeriod; currentPlan: PlanId; paying: InvoiceProduct | null; setBilling: (value: BillingPeriod) => void; onBuy: (id: PlanId) => void }) {
-  return (
-    <section className="screen">
-      <div className="title-row"><h1>Тарифы</h1></div>
-      <div className="segmented billing">
-        <button className={billing === "month" ? "active" : ""} onClick={() => setBilling("month")}>Месяц</button>
-        <button className={billing === "year" ? "active" : ""} onClick={() => setBilling("year")}>Год <b>−16%</b></button>
-      </div>
-      <p className="plan-note">Free: 15 сообщений в сутки · базовая модель · 2 пары</p>
-      <div className="plan-list">
-        {plans.filter((item) => item.id !== "free").map((item, index) => (
-          <article key={item.id} style={stagger(index)}>
-            <header>
-              <AppIcon id={item.icon} size={20} />
-              <span>
-                <h2>{item.name}</h2>
-                <small>Доступ на {billing === "month" ? "30 дней" : "365 дней"}</small>
-              </span>
-              {item.badge && <em>{item.badge}</em>}
-            </header>
-            <strong>
-              {billing === "month" ? item.monthlyStars : item.yearlyStars} <StarIcon size={16} />
-              <small>/ {billing === "month" ? "мес" : "год"}</small>
-            </strong>
-            <ul>
-              {item.features.map((feature) => (
-                <li key={feature}>
-                  <AppIcon id="check" size={16} />
-                  {feature}
-                </li>
-              ))}
-            </ul>
-            <button disabled={currentPlan === item.id || Boolean(paying)} onClick={() => onBuy(item.id)}>
-              {currentPlan === item.id ? "Текущий тариф" : paying === `plan_${item.id}` ? "Открываю счёт…" : `Получить ${item.name}`}
-            </button>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user: TelegramUser; app: AppState; plan: (typeof planById)[PlanId]; onToggle: (key: keyof AppState["settings"]) => void; onCoins: (amount: number) => void; onNotice: (text: string) => void }) {
+function ProfileScreen({ user, app, onToggle, onShop, onNotice }: { user: TelegramUser; app: AppState; onToggle: (key: keyof AppState["settings"]) => void; onShop: () => void; onNotice: (text: string) => void }) {
   const name = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Гость";
   const toggles: { key: keyof AppState["settings"]; title: string; text: string }[] = [
     { key: "initiative", title: "Инициатива персонажа", text: "Персонаж сможет начать следующий разговор" },
     { key: "photos", title: "Фото персонажа", text: "Иногда присылает подходящие фото в чат" },
     { key: "rpg", title: "Варианты хода в RPG", text: "2–4 кнопки с вариантами продолжения" },
     { key: "noHints", title: "Без подсказок в конце", text: "Не завершает ответ списком вариантов" },
-  ];
-  const usage: { icon: IconId; label: string; value: string }[] = [
-    { icon: "message", label: "сообщения", value: `${app.usage.messages}/${app.messageLimit ?? "∞"}` },
-    { icon: "image", label: "фото", value: `${app.usage.photos}/${plan.photoLimit}` },
-    { icon: "mic", label: "голос", value: `${app.usage.voices}/${plan.voiceLimit}` },
-    { icon: "video", label: "видео", value: `${app.usage.videos}/${plan.videoLimit}` },
   ];
   return (
     <section className="screen">
@@ -1049,11 +1158,11 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
             <h2>{name}</h2>
             <p>@{user.username || "telegram_user"}</p>
           </div>
-          <b>{plan.name}</b>
         </div>
         <div className="balance">
+          <span><BoltIcon size={18} /> <b>{app.energy}</b> энергии</span>
           <span><CoinIcon size={18} /> <b>{app.coins}</b> монет</span>
-          <button onClick={() => onCoins(100)}>
+          <button onClick={onShop}>
             <AppIcon id="plus" size={16} />
             Пополнить
           </button>
@@ -1074,7 +1183,7 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
       </div>
       <article className="referral">
         <h2><AppIcon id="users" size={18} /> Пригласи друга</h2>
-        <p>50 монет после первых 10 сообщений друга</p>
+        <p>После первых 10 сообщений друга: тебе +30 энергии и +10 монет, ему +20 энергии</p>
         <button onClick={() => copyReferral(app.server?.referral.link ?? "", onNotice)}>
           <AppIcon id="link" size={16} />
           Копировать ссылку
@@ -1090,35 +1199,13 @@ function ProfileScreen({ user, app, plan, onToggle, onCoins, onNotice }: { user:
         <span>Промокоды</span>
         <AppIcon id="chevronRight" size={16} />
       </button>
-      <article className="usage">
-        <h2>Сегодня</h2>
-        <div>
-          {usage.map((item) => (
-            <span key={item.icon}>
-              <AppIcon id={item.icon} size={16} />
-              {item.label}
-              <b>{item.value}</b>
-            </span>
-          ))}
-        </div>
-      </article>
-      <div className="coin-packs">
-        <h2>Пополнить монеты</h2>
-        {[{ amount: 100, stars: 49 }, { amount: 500, stars: 199 }, { amount: 1200, stars: 399 }].map((pack) => (
-          <button key={pack.amount} onClick={() => onCoins(pack.amount)}>
-            <span>{pack.amount} <CoinIcon size={16} /></span>
-            <span>{pack.stars} <StarIcon size={16} /></span>
-          </button>
-        ))}
-      </div>
     </section>
   );
 }
 
-function CharacterSheet({ character, currentPlan, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onPlans }: { character: Character; currentPlan: PlanId; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onPlans: () => void }) {
+function CharacterSheet({ character, unlocked, coins, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onTelegram, onUnlock }: { character: Character; unlocked: number[]; coins: number; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onTelegram: (story: Story) => void; onUnlock: (index: number) => void }) {
   const storyList = stories[character.id] || [];
   const [peekId, setPeekId] = useState<string | null>(null);
-  const photosOpen = hasPlan(currentPlan, "premium");
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={character.name}>
       <button className="overlay-dismiss" aria-label="Закрыть" onClick={onClose} />
@@ -1138,15 +1225,16 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
         <div className="sheet-body">
           <h3>Фото</h3>
           <div className="photo-tiles">
-            {(["top", "center", "bottom"] as const).map((pos) => photosOpen ? (
+            {(["top", "center", "bottom"] as const).map((pos, index) => unlocked.includes(index) ? (
               <div key={pos} className="photo-tile open"><img src={character.image} alt={`${character.name}, фото`} style={{ objectPosition: pos }} /></div>
             ) : (
-              <button key={pos} className="photo-tile" aria-label="Фото откроется на Premium. Перейти к тарифам" onClick={onPlans}>
+              <button key={pos} className="photo-tile" aria-label={`Открыть фото за ${PHOTO_UNLOCK_COST} монет`} onClick={() => onUnlock(index)}>
                 <img src={character.image} alt="" style={{ objectPosition: pos }} />
-                <span><AppIcon id="lock" size={18} /><small>Откроется на Premium</small></span>
+                <span><AppIcon id="lock" size={18} /><small className="unlock-price">{PHOTO_UNLOCK_COST} <CoinIcon size={13} /></small></span>
               </button>
             ))}
           </div>
+          {coins < PHOTO_UNLOCK_COST && unlocked.length < 3 && <p className="hint">Фото открываются за монеты — пополнить можно в магазине</p>}
           <h3>История</h3>
           <p className="story">{character.description} {character.scenario}</p>
           <h3>Черты характера</h3>
@@ -1173,6 +1261,7 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
                     </div>
                   )}
                   <button className="primary" onClick={() => onStart(item)}>Начать эту историю</button>
+                  <button className="secondary" onClick={() => onTelegram(item)}>В Telegram</button>
                 </article>
               );
             })}
@@ -1187,21 +1276,17 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
             <button className={config.tone === "mature" ? "active" : ""} aria-pressed={config.tone === "mature"} onClick={() => onConfig({ ...config, tone: "mature" })}>
               <AppIcon id="flame" size={20} />
               <b>Откровенный 18+</b>
-              <span>
-                Без ограничений по тарифу
-              </span>
+              <span>Нужно подтвердить возраст</span>
             </button>
           </div>
           <h3>Стиль ответа</h3>
           <div className="style-grid">
             {responseStyles.map((style) => {
-              const locked = !hasPlan(currentPlan, style.required);
               const selected = config.style === style.id;
               return (
-                <button key={style.id} className={selected ? "active" : ""} aria-pressed={selected} onClick={() => locked ? onPlans() : onConfig({ ...config, style: style.id })}>
+                <button key={style.id} className={selected ? "active" : ""} aria-pressed={selected} onClick={() => onConfig({ ...config, style: style.id })}>
                   <AppIcon id={style.icon} size={18} />
                   <span>{style.name}</span>
-                  {locked && <AppIcon id="lock" size={12} />}
                 </button>
               );
             })}
@@ -1222,7 +1307,8 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
   );
 }
 
-function ChatView({ character, story, chat, typing, message, remaining, onMessage, onSubmit, onClose, onProfile, onPlans, listRef }: { character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; remaining: number; onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onPlans: () => void; listRef: React.RefObject<HTMLDivElement | null> }) {
+function ChatView({ character, story, chat, typing, message, energy, onMessage, onSubmit, onClose, onProfile, onEnergy, listRef }: { character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; energy: number; onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void; listRef: React.RefObject<HTMLDivElement | null> }) {
+  const canSend = Math.floor(energy / ENERGY_PER_MESSAGE);
   return (
     <section className="chat-view">
       <header>
@@ -1235,10 +1321,6 @@ function ChatView({ character, story, chat, typing, message, remaining, onMessag
             {story && <small className="chat-mode">{story.mode === "chat" ? "переписка" : "ролевая история"}</small>}
           </span>
         </button>
-        <button className="chat-limit" aria-label="Лимит сообщений" onClick={onPlans}>
-          <AppIcon id="message" size={16} />
-          {remaining === Infinity ? "∞" : remaining}
-        </button>
       </header>
       <div className="message-list" ref={listRef}>
         {chat?.messages.flatMap((item) => {
@@ -1250,20 +1332,51 @@ function ChatView({ character, story, chat, typing, message, remaining, onMessag
           ));
         })}
         {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
-        {remaining !== Infinity && remaining <= 5 && remaining > 0 && <p className="limit-note">Осталось {remaining} сообщений</p>}
-        {remaining === 0 && (
-          <button className="limit-card" onClick={onPlans}>
-            Лимит на сегодня закончился
-            <small>Открыть тарифы</small>
+        {canSend <= 5 && canSend > 0 && <p className="limit-note">Энергии хватит на {canSend} сообщ.</p>}
+        {canSend === 0 && (
+          <button className="limit-card" onClick={onEnergy}>
+            Энергия закончилась
+            <small>Пополнить или обменять монеты</small>
           </button>
         )}
       </div>
       <form onSubmit={onSubmit}>
-        <button type="button" className="icon-button" aria-label="Вложение"><AppIcon id="plus" size={20} /></button>
+        <button type="button" className="chat-limit" aria-label={`Энергия: ${energy}. Сообщение стоит ${ENERGY_PER_MESSAGE}`} onClick={onEnergy}>
+          <BoltIcon size={16} />
+          {energy}
+        </button>
         <input aria-label="Сообщение" value={message} disabled={typing} onChange={(event) => onMessage(event.target.value)} placeholder={typing ? `${character.name} печатает…` : "Сообщение"} />
         <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || typing}><AppIcon id="send" size={20} /></button>
       </form>
     </section>
+  );
+}
+
+function EnergySheet({ energy, coins, regenAt, now, onShop, onExchange, onClose }: { energy: number; coins: number; regenAt: number; now: number; onShop: () => void; onExchange: () => void; onClose: () => void }) {
+  return (
+    <div className="overlay sheet-overlay" role="dialog" aria-modal="true" aria-label="Энергия закончилась">
+      <button className="overlay-dismiss" aria-label="Закрыть" onClick={onClose} />
+      <section className="filter-sheet energy-sheet">
+        <header>
+          <div>
+            <h2>Энергия закончилась</h2>
+            <p>Сообщение стоит {ENERGY_PER_MESSAGE} энергии, сейчас у тебя {energy}</p>
+          </div>
+          <button className="icon-button" aria-label="Закрыть" onClick={onClose}><AppIcon id="close" size={20} /></button>
+        </header>
+        <div className="filter-body">
+          <p className="regen-note">
+            <BoltIcon size={16} />
+            {regenAt && now ? `+1 через ${minutesUntil(regenAt, now)} мин` : "+1 скоро"} — бесплатно, пока энергии меньше 20
+          </p>
+          <p className="hint">Можно не ждать: пополни пакетом или обменяй монеты{coins > 0 ? ` (у тебя ${coins})` : ""}.</p>
+        </div>
+        <footer>
+          <button className="secondary" onClick={onExchange}>Обменять монеты</button>
+          <button className="primary" onClick={onShop}>Пополнить</button>
+        </footer>
+      </section>
+    </div>
   );
 }
 

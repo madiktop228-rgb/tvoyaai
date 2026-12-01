@@ -120,6 +120,7 @@ export const FilmIcon = make(
 );
 export const LeafIcon = make(<path d="M5 19c0-9 5-14 15-14 0 10-5 15-14 15zM5 19l8-8" />);
 export const FlameIcon = make(<path d="M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 2 2 0-3-.5-5 1-8z" />);
+export const BellIcon = make(<path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4" />);
 export const CopyIcon = make(
   <>
     <rect x="8" y="8" width="12" height="12" rx="2" />
@@ -173,6 +174,7 @@ export const Icon = {
   leaf: LeafIcon,
   flame: FlameIcon,
   copy: CopyIcon,
+  bell: BellIcon,
 } as const satisfies Record<string, IconComponent>;
 
 export type IconId = keyof typeof Icon;
