@@ -1504,6 +1504,26 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
         </div>
       )}
       <div className="msgs" ref={listRef}>
+        <div className="chat-intro">
+          <button type="button" className="chat-intro-photo" onClick={onProfile} aria-label={`Профиль: ${character.name}`}>
+            <Photo character={character} sizes="104px" alt={character.name} />
+          </button>
+          <div className="chat-intro-name">{character.name}, {character.age}</div>
+          {character.subtitle && <div className="chat-intro-sub">{character.subtitle}</div>}
+          {story ? (
+            <div className="chat-intro-story">
+              <span className="chat-intro-tag">{story.mode === "chat" ? "Переписка" : "Ролевая история"} · {story.title}</span>
+              {story.setup && <p>{story.setup}</p>}
+              <dl>
+                {story.role && <><dt>Ты</dt><dd>{story.role.replace(/^ты\s*[—–-]?\s*/i, "").replace(/^./, (c) => c.toUpperCase())}</dd></>}
+                {story.place && <><dt>Где</dt><dd>{story.place}</dd></>}
+              </dl>
+            </div>
+          ) : (
+            character.description && <p className="chat-intro-desc">{character.description}</p>
+          )}
+          <button type="button" className="chat-intro-link" onClick={onProfile}>Профиль и все истории</button>
+        </div>
         {chat?.messages.flatMap((item) => {
           if (item.photo) {
             const photo = item.photo;
@@ -1599,7 +1619,7 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
   const storyList = getStories(character.id);
   const [peekId, setPeekId] = useState<string | null>(null);
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label={character.name}>
+    <div className="overlay cs-overlay" role="dialog" aria-modal="true" aria-label={character.name}>
       <button className="dismiss" aria-label="Закрыть" onClick={onClose} />
       <section className="cs">
         <div className="cs-hero">

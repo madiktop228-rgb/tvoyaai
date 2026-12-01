@@ -2880,3 +2880,112 @@ button.limit small {
 .sk { height: 56px; border-radius: var(--r-card); background: var(--surface-2); animation: sk-pulse 1.4s ease-in-out infinite; }
 @keyframes sk-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
+
+/* ---------- Chat intro: who she is and what the story is, above the first message ---------- */
+.cs-overlay {
+  z-index: 160; /* the profile opens over an open chat (.chat is 120) */
+}
+
+.chat-intro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
+  margin: var(--s4) auto var(--s5);
+  padding: var(--s5) var(--s4) var(--s4);
+  width: min(100%, 360px);
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+
+.chat-intro-photo {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  overflow: hidden;
+  border-radius: 50%;
+  padding: 0;
+  border: 0;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+.chat-intro-photo img {
+  object-fit: cover;
+  object-position: center 20%;
+}
+
+.chat-intro-name {
+  margin-top: var(--s1);
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+}
+
+.chat-intro-sub {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.chat-intro-story {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  width: 100%;
+  margin-top: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+  text-align: left;
+}
+
+.chat-intro-tag {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--rose);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.chat-intro-story p,
+.chat-intro-desc {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.chat-intro-story dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px var(--s3);
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.chat-intro-story dt {
+  color: var(--faint);
+}
+
+.chat-intro-story dd {
+  margin: 0;
+  color: var(--muted);
+}
+
+.chat-intro-link {
+  margin-top: var(--s1);
+  padding: 6px 12px;
+  border: 0;
+  background: none;
+  color: var(--rose);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
