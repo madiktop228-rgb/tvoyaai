@@ -1120,20 +1120,6 @@ function CharacterSheet({ character, currentPlan, config, paired, favorite, onCo
               </span>
             </button>
           </div>
-          <h3>Модель чата</h3>
-          <div className="model-list">
-            {models.map((model) => {
-              const locked = !hasPlan(currentPlan, model.required);
-              const selected = config.model === model.id;
-              return (
-                <button key={model.id} className={selected ? "active" : ""} aria-pressed={selected} onClick={() => locked ? onPlans() : onConfig({ ...config, model: model.id })}>
-                  <AppIcon id={model.icon} size={20} />
-                  <span><b>{model.name}</b><small>{model.note}</small></span>
-                  {locked ? <em><AppIcon id="lock" size={12} /> {planById[model.required].name}</em> : selected ? <AppIcon id="check" size={18} /> : null}
-                </button>
-              );
-            })}
-          </div>
           <h3>Стиль ответа</h3>
           <div className="style-grid">
             {responseStyles.map((style) => {
