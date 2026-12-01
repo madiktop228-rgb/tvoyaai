@@ -1,75 +1,23 @@
 "use client";
 
-import Image from "next/image";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AppIcon, BoltIcon, CoinIcon, StarIcon, type IconId } from "./icons";
-import { hooks, stories, type Story } from "./stories";
-import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characterById, characters } from "./characters";
-import {
-  COINS_TO_ENERGY, Currency, ENERGY_PER_MESSAGE, ModelId, PHOTO_UNLOCK_COST, Pack, RelationshipTone, ResponseStyleId, ShopCategory,
-  packs, responseStyles, shopCategories, shopItems,
-} from "./product-data";
+import { AppIcon, BoltIcon, CoinIcon } from "./icons";
+import { type Story } from "./stories";
+import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characters } from "./characters";
+import { COINS_TO_ENERGY, ENERGY_PER_MESSAGE, PHOTO_UNLOCK_COST, ShopCategory, responseStyles, shopCategories } from "./product-data";
+import { callApi, mediaUrl, normPhoto } from "./lib/api";
+import { CustomCharacter, CustomEntry, getCharacter, getHook, getStories, isCustomId, registerCustom } from "./lib/registry";
+import type { AppState, ChatMap, ChatPhoto, ChatRecord, Economy, Me, Message, PairConfig, PairMap, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
+import { Avatar, Balances, Photo, Pic, SectionHead } from "./components/common";
+import { Creator } from "./components/Creator";
+import { PhotoBubble, PhotoViewer } from "./components/ChatPhoto";
+import { ShopSheet, type ShopTab } from "./components/ShopSheet";
+import { TasksSheet, availableCount, copyReferral, rewardText, type HomeStatus } from "./components/TasksSheet";
 
-type Section = "feed" | "pairs" | "shop" | "tasks" | "profile";
-type ShopTab = "packs" | "exchange";
+type Section = "feed" | "pairs" | "profile";
+type Sheet = null | "shop" | "tasks";
 type CategoryFilter = "all" | CharacterCategory;
-type Message = { id: string; role: "user" | "assistant"; content: string; createdAt: number };
-type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number; storyId?: string };
-type ChatMap = Record<string, ChatRecord>;
-type PairConfig = { scenario: number; storyId?: string; tone: RelationshipTone; model: ModelId; style: ResponseStyleId };
-type PairMap = Record<string, PairConfig>;
-type AppState = {
-  pairs: string[]; configs: PairMap; settings: { initiative: boolean; photos: boolean; rpg: boolean; noHints: boolean };
-  /** Server-owned balances (never persisted locally). regenAt = epoch ms of the next free +1 energy, 0 when not regenerating. */
-  energy: number; coins: number; regenAt: number; regenCap: number; regenInterval: number;
-  owned: string[]; claimed: string[]; adultConfirmed: boolean; messagesTotal: number; photoUnlocks: Record<string, number[]>;
-  /** Daily streak, task list and referral data, all rendered from the server. */
-  server: ServerRewards | null;
-};
-type Reward = { amount: number; currency: Currency };
-type ServerTask = { id: string; title: string; text: string; reward: number; currency: Currency; rewards: Reward[]; progress: number; goal: number; claimed: boolean; verified: boolean; repeatable?: boolean; link?: string };
-
-/** Preview data so guests (outside Telegram) still see the gift and tasks; server data replaces it. */
-const PREVIEW_REWARDS: Reward[] = [
-  { amount: 5, currency: "energy" }, { amount: 3, currency: "coins" }, { amount: 10, currency: "energy" },
-  { amount: 5, currency: "coins" }, { amount: 15, currency: "energy" }, { amount: 8, currency: "coins" }, { amount: 25, currency: "coins" },
-];
-const previewTask = (id: string, title: string, text: string, amount: number, currency: Currency, goal: number): ServerTask =>
-  ({ id, title, text, reward: amount, currency, rewards: [{ amount, currency }], progress: 0, goal, claimed: false, verified: true });
-const PREVIEW_TASKS: ServerTask[] = [
-  previewTask("first_message", "Начни первый диалог", "Напиши любой героине", 5, "energy", 1),
-  previewTask("messages", "Дойди до 10 сообщений", "Общайся и получи бонус", 10, "energy", 10),
-  previewTask("favorite", "Добавь 3 избранных", "Собери свою подборку", 5, "coins", 3),
-  previewTask("pair", "Начни первую историю", "Выбери героиню и историю", 5, "energy", 1),
-  previewTask("invite", "Пригласи друга", "30 энергии и 10 монет за друга", 30, "energy", 1),
-];type ServerRewards = {
-  daily: { claimed_today: boolean; streak_day: number; rewards: Reward[]; next_claim_at: string };
-  tasks: ServerTask[];
-  referral: { link: string; invited: number; activated: number; earned: number; earned_energy: number };
-};
-type Economy = { energy: number; coins: number; regen: { cap: number; interval_seconds: number; next_in_seconds: number } };
-type Me = ServerRewards & Economy & {
-  adult_confirmed: boolean; bot_username?: string; settings?: { initiative: boolean }; owned: string[]; claimed_tasks: string[]; messages_total: number; photo_unlocks: Record<string, number[]>;
-};
-type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
-type TelegramUser = { id?: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
-type TelegramWebApp = {
-  ready?: () => void; expand?: () => void; initData?: string; initDataUnsafe?: { user?: TelegramUser; start_param?: string };
-  safeAreaInset?: { top: number; bottom: number; left: number; right: number };
-  contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
-  onEvent?: (event: string, callback: () => void) => void;
-  offEvent?: (event: string, callback: () => void) => void;
-  close?: () => void;
-  openTelegramLink?: (url: string) => void;
-  openInvoice?: (url: string, callback: (status: "paid" | "cancelled" | "failed" | "pending") => void) => void;
-  addToHomeScreen?: () => void;
-  checkHomeScreenStatus?: (callback: (status: "unsupported" | "unknown" | "added" | "missed") => void) => void;
-  requestWriteAccess?: (callback: (allowed: boolean) => void) => void;
-  HapticFeedback?: { impactOccurred?: (style: "light" | "medium") => void; notificationOccurred?: (type: "success" | "error") => void };
-};
-
-declare global { interface Window { Telegram?: { WebApp?: TelegramWebApp } } }
 
 const STORE_KEY = "tvoyaaibot:product:v6";
 const GUEST_NOTICE = "Откройте приложение в Telegram, чтобы начать общение";
@@ -80,35 +28,21 @@ const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "mature", model: "qwen", style: "standard" });
 const initialState = (): AppState => ({
   pairs: [], configs: {}, settings: { initiative: true, photos: true, rpg: false, noHints: false },
-  energy: 0, coins: 0, regenAt: 0, regenCap: 20, regenInterval: 1800, owned: [], claimed: [], adultConfirmed: false, messagesTotal: 0, photoUnlocks: {}, server: null,
+  energy: 0, coins: 0, regenAt: 0, regenCap: 20, regenInterval: 1800, owned: [], claimed: [], adultConfirmed: false, messagesTotal: 0, photoUnlocks: {}, photosEnabled: false, server: null,
 });
 const regenAtOf = (regen: Economy["regen"]) => (regen.next_in_seconds > 0 ? Date.now() + regen.next_in_seconds * 1000 : 0);
-const currencyLabel = (currency: Currency) => (currency === "energy" ? "энергии" : "монет");
-const rewardText = (reward: Reward) => `${reward.amount} ${currencyLabel(reward.currency)}`;
 /** Whole minutes (at least 1) until a timestamp. */
 const minutesUntil = (at: number, now: number) => Math.max(1, Math.ceil((at - now) / 60000));
-/** «5ч 20м» / «20м». */
-const hoursMinutes = (ms: number) => { const total = Math.max(1, Math.ceil(ms / 60000)); const h = Math.floor(total / 60); const m = total % 60; return h ? `${h}ч ${m}м` : `${m}м`; };
-
-async function callApi<T = object>(path: string, body: Record<string, unknown> = {}): Promise<ApiResult<T>> {
-  const initData = window.Telegram?.WebApp?.initData || "";
-  try {
-    const response = await fetch(`/api/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, initData }) });
-    const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, data };
-  } catch {
-    return { ok: false, status: 0, data: { code: "network", error: "Нет соединения" } as ApiResult<T>["data"] };
-  }
-}
 const dayOfYear = () => { const now = new Date(); return Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86400000); };
 const TYPE_PRIORITY = ["Доминантная", "Покорная", "Милфа", "Суккуб", "Страстная", "Яндере", "Кэтгёрл", "Гяру", "Вампир", "Эльф", "Onee-сан", "Фембой"];
 const orderedTypes: string[] = [...TYPE_PRIORITY, ...TYPE_OPTIONS.filter((type) => !TYPE_PRIORITY.includes(type))];
 const popularTop = [...characters].sort((a, b) => b.chats - a.chats).slice(0, 5);
 const featuredList = (() => { const shift = dayOfYear() % popularTop.length; return [...popularTop.slice(shift), ...popularTop.slice(0, shift)]; })();
 const fmt = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}K` : `${value}`;
+const isCustom = (character: Character): character is CustomCharacter => "custom" in character;
 /** Story chosen in a pair config. Old localStorage pairs only have a scenario index, so fall back to it. */
 const storyOf = (character: Character, config?: Pick<PairConfig, "scenario" | "storyId">): Story | undefined => {
-  const list = stories[character.id] || [];
+  const list = getStories(character.id);
   return list.find((item) => item.id === config?.storyId) ?? list[config?.scenario ?? 0] ?? list[0];
 };
 const MODE_LABEL: Record<Story["mode"], string> = { chat: "Переписка", roleplay: "Ролевая" };
@@ -122,10 +56,11 @@ const inboxItems = (): InboxItem[] => {
   const day = dayOfYear();
   return INBOX_AGES.map((minutes, index) => {
     const character = characters[(day * 5 + index * 7 + 3) % characters.length]; // 7 and 5 are coprime with 24: no repeats
-    const chatStories = (stories[character.id] || []).filter((item) => item.mode === "chat");
+    const chatStories = getStories(character.id).filter((item) => item.mode === "chat");
     return { character, story: chatStories[(day + index) % chatStories.length], minutes };
   }).filter((item) => item.story);
 };
+const lastLine = (chat?: ChatRecord) => { const last = chat?.messages.at(-1); return last ? (last.content || (last.photo ? "Фото" : "")) : ""; };
 
 /** Render *действия* from the model as italics; everything else stays plain text. */
 function renderMessage(text: string) {
@@ -136,6 +71,9 @@ function renderMessage(text: string) {
 
 export default function Home() {
   const [section, setSection] = useState<Section>("feed");
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [creatorOpen, setCreatorOpen] = useState(false);
+  const [customChars, setCustomChars] = useState<CustomCharacter[]>([]);
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [sort, setSort] = useState<"popular" | "new">("popular");
   const [query, setQuery] = useState("");
@@ -151,13 +89,15 @@ export default function Home() {
   const [draftConfig, setDraftConfig] = useState<PairConfig>(defaultConfig);
   const [message, setMessage] = useState("");
   const [typing, setTyping] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<ChatPhoto | null>(null);
   const [shopFilter, setShopFilter] = useState<Set<ShopCategory>>(new Set(shopCategories.map((item) => item.id)));
   const [shopTab, setShopTab] = useState<ShopTab>("packs");
   const botUsername = useRef("TvoyaAIbot");
   const [selectedPack, setSelectedPack] = useState("pack_romance");
   const [paying, setPaying] = useState(false);
   const [energyOut, setEnergyOut] = useState(false);
-  const [homeStatus, setHomeStatus] = useState<"hidden" | "idle" | "added">("hidden");
+  const [homeStatus, setHomeStatus] = useState<HomeStatus>("hidden");
   const [localDone, setLocalDone] = useState<Set<string>>(new Set());
   const [now, setNow] = useState(0);
   const [notice, setNotice] = useState("");
@@ -168,22 +108,24 @@ export default function Home() {
   const [ageState, setAgeState] = useState<"pending" | "ask" | "denied" | "ok">("pending");
   const listRef = useRef<HTMLDivElement>(null);
 
-  const active = activeId ? characterById[activeId] : undefined;
-  const detail = detailId ? characterById[detailId] : undefined;
+  const active = activeId ? getCharacter(activeId) : undefined;
+  const detail = detailId ? getCharacter(detailId) : undefined;
   const activeChat = activeId ? chats[activeId] : undefined;
   const lowEnergy = app.energy < ENERGY_PER_MESSAGE;
+  const available = availableCount({ app, favorites: favorites.size, homeStatus, localDone });
 
   const applyEconomy = useCallback((economy: Partial<Economy>) => {
     if (typeof economy.energy !== "number" || typeof economy.coins !== "number" || !economy.regen) return;
     const { energy, coins, regen } = economy as Economy;
     setApp((current) => ({ ...current, energy, coins, regenAt: regenAtOf(regen), regenCap: regen.cap, regenInterval: regen.interval_seconds }));
   }, []);
+  const applyCoins = useCallback((coins: number) => setApp((current) => ({ ...current, coins })), []);
   const applyMe = useCallback((me: Me) => {
     applyEconomy(me);
     setApp((current) => ({
       ...current, settings: me.settings ? { ...current.settings, initiative: me.settings.initiative } : current.settings,
       owned: me.owned, adultConfirmed: me.adult_confirmed, claimed: me.claimed_tasks, messagesTotal: me.messages_total,
-      photoUnlocks: me.photo_unlocks, server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
+      photoUnlocks: me.photo_unlocks, photosEnabled: Boolean(me.photos_enabled), server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
     }));
   }, [applyEconomy]);
   const refreshMe = useCallback(async () => {
@@ -191,6 +133,10 @@ export default function Home() {
     if (result.ok) { applyMe(result.data); if (result.data.bot_username) botUsername.current = result.data.bot_username; }
     return result.ok ? result.data : null;
   }, [applyMe]);
+  const loadCustom = useCallback(async () => {
+    const result = await callApi<{ characters?: CustomEntry[] }>("creator/list");
+    if (result.ok && Array.isArray(result.data.characters)) setCustomChars(result.data.characters.map(registerCustom));
+  }, []);
   const requireTelegram = () => { if (guest) { toast(GUEST_NOTICE); return false; } return true; };
 
   useEffect(() => {
@@ -216,10 +162,11 @@ export default function Home() {
       if (!candidate?.initData && attempt < 60) { window.setTimeout(() => connectTelegram(attempt + 1), 50); return; }
       webApp = candidate;
       webApp?.ready?.(); webApp?.expand?.(); applySafeArea();
-      // Bot buttons open «?tab=shop» / «?tab=exchange» (or startapp=shop) straight on the shop.
+      // Bot buttons open «?tab=shop» / «?tab=exchange» (or startapp=shop) straight on the shop sheet.
       try {
         const wanted = new URLSearchParams(window.location.search).get("tab") || webApp?.initDataUnsafe?.start_param;
-        if (wanted === "shop" || wanted === "exchange") { setShopTab(wanted === "exchange" ? "exchange" : "packs"); setSection("shop"); }
+        if (wanted === "shop" || wanted === "exchange") { setShopTab(wanted === "exchange" ? "exchange" : "packs"); setSheet("shop"); }
+        else if (wanted === "tasks") setSheet("tasks");
       } catch { /* malformed URL */ }
       if (webApp?.initDataUnsafe?.user) setUser(webApp.initDataUnsafe.user);
       webApp?.onEvent?.("safeAreaChanged", applySafeArea); webApp?.onEvent?.("contentSafeAreaChanged", applySafeArea);
@@ -230,6 +177,7 @@ export default function Home() {
           else setHomeStatus("idle");
           webApp.onEvent?.("homeScreenAdded", onHomeAdded);
         }
+        void loadCustom();
         void refreshMe().then((me) => {
           let ageOk = false;
           try { ageOk = localStorage.getItem(AGE_KEY) === "1"; } catch { /* storage unavailable */ }
@@ -242,10 +190,10 @@ export default function Home() {
       const stored = JSON.parse(localStorage.getItem(STORE_KEY) || "null") as Pick<AppState, "pairs" | "configs" | "settings"> | null;
       const storedChats = JSON.parse(localStorage.getItem(CHAT_KEY) || "{}") as ChatMap;
       const storedFavorites = JSON.parse(localStorage.getItem(FAVORITE_KEY) || "[]") as string[];
-      // Characters can be removed from the roster: drop stale ids so old pairs/chats/favorites never crash the UI.
-      const known = (id: unknown): id is string => typeof id === "string" && id in characterById;
+      // Characters can be removed from the roster: drop stale ids so old pairs/chats/favorites never crash the UI. Own characters (u_…) stay.
+      const known = (id: unknown): id is string => typeof id === "string" && (characters.some((item) => item.id === id) || isCustomId(id));
       const configs = Object.fromEntries(Object.entries(stored?.configs || {}).filter(([id]) => known(id))) as PairMap;
-      const chatsKnown = Object.fromEntries(Object.entries(storedChats || {}).filter(([id, chat]) => known(id) && chat && known(chat.characterId) && Array.isArray(chat.messages)).map(([id, chat]) => [id, chat.storyId && !(stories[id] || []).some((s) => s.id === chat.storyId) ? { ...chat, storyId: undefined } : chat])) as ChatMap;
+      const chatsKnown = Object.fromEntries(Object.entries(storedChats || {}).filter(([id, chat]) => known(id) && chat && known(chat.characterId) && Array.isArray(chat.messages)).map(([id, chat]) => [id, chat.storyId && !isCustomId(id) && !getStories(id).some((s) => s.id === chat.storyId) ? { ...chat, storyId: undefined } : chat])) as ChatMap;
       if (stored) setApp((current) => ({ ...current, pairs: (stored.pairs || []).filter(known), configs, settings: { ...current.settings, ...stored.settings } }));
       setChats(chatsKnown); setFavorites(new Set((Array.isArray(storedFavorites) ? storedFavorites : []).filter(known)));
     } catch { /* Device-local data can safely reset. */ }
@@ -268,21 +216,22 @@ export default function Home() {
     void refreshMe();
   }, [now, app.regenAt, app.energy, app.regenCap, hydrated, guest, refreshMe]);
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }); }, [activeChat?.messages.length, typing]);
-  useEffect(() => { document.body.style.overflow = detailId || activeId || filterOpen || energyOut ? "hidden" : ""; return () => { document.body.style.overflow = ""; }; }, [detailId, activeId, filterOpen, energyOut]);
+  useEffect(() => { document.body.style.overflow = detailId || activeId || filterOpen || energyOut || sheet || creatorOpen || viewer ? "hidden" : ""; return () => { document.body.style.overflow = ""; }; }, [detailId, activeId, filterOpen, energyOut, sheet, creatorOpen, viewer]);
 
-  const filtered = useMemo(() => characters.filter((character) => {
+  const filtered = useMemo(() => [...customChars, ...characters].filter((character) => {
     const text = `${character.name} ${character.subtitle} ${character.types.join(" ")} ${character.traits.join(" ")}`.toLowerCase();
     return (category === "all" || character.category === category) && selectedGenders.has(character.gender)
       && (!selectedTypes.size || [...selectedTypes].some((type) => character.types.includes(type)))
       && (!query.trim() || text.includes(query.trim().toLowerCase()));
-  }).sort((a, b) => sort === "popular" ? b.chats - a.chats : b.created - a.created), [category, query, selectedGenders, selectedTypes, sort]);
+  }).sort((a, b) => Number(isCustom(b)) - Number(isCustom(a)) || (sort === "popular" ? b.chats - a.chats : b.created - a.created)), [category, query, selectedGenders, selectedTypes, sort, customChars]);
 
   const chatList = useMemo(() => Object.values(chats).filter((chat) => chat.messages.length).sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
   const openDetail = (character: Character) => { setDetailId(character.id); setDraftConfig(app.configs[character.id] || defaultConfig()); };
   const go = (next: Section) => { setSection(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const goShop = (tab: ShopTab = "packs") => { setShopTab(tab); setDetailId(null); setActiveId(null); setEnergyOut(false); go("shop"); };
+  const goShop = (tab: ShopTab = "packs") => { setShopTab(tab); setDetailId(null); setActiveId(null); setEnergyOut(false); setSheet("shop"); };
   const toast = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(""), 3500); };
   const toggleFavorite = (id: string) => setFavorites((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; });
+  const openCreator = () => { if (requireTelegram()) setCreatorOpen(true); };
 
   function addPair(character: Character, cfg: PairConfig = draftConfig): boolean {
     setApp((current) => ({ ...current, pairs: current.pairs.includes(character.id) ? current.pairs : [...current.pairs, character.id], configs: { ...current.configs, [character.id]: cfg } }));
@@ -291,19 +240,41 @@ export default function Home() {
     return true;
   }
 
+  const pushMessages = (characterId: string, storyId: string | undefined, ...added: Message[]) =>
+    setChats((current) => ({ ...current, [characterId]: { characterId, storyId: storyId ?? current[characterId]?.storyId, updatedAt: Date.now(), messages: [...(current[characterId]?.messages || []), ...added] } }));
+  const patchMessage = (characterId: string, messageId: string, patch: Partial<Message>) =>
+    setChats((current) => {
+      const chat = current[characterId];
+      return chat ? { ...current, [characterId]: { ...chat, messages: chat.messages.map((item) => (item.id === messageId ? { ...item, ...patch } : item)) } } : current;
+    });
+  const photoMessage = (photo: ChatPhoto): Message => { const normal = normPhoto(photo); return { id: uid(), role: "assistant", content: normal.caption ?? "", createdAt: Date.now(), photo: normal }; };
+
+  /** The server knows which photos are already open: refresh locked bubbles of this chat. */
+  async function syncPhotos(characterId: string, storyId: string | undefined, messages: Message[]) {
+    if (!storyId || guest || !messages.some((item) => item.photo?.locked)) return;
+    const result = await callApi<{ photos?: ChatPhoto[] }>("photo/list", { characterId, storyId });
+    const open = new Map((result.ok ? result.data.photos || [] : []).filter((item) => !item.locked).map((item) => [item.id, normPhoto(item)]));
+    if (!open.size) return;
+    setChats((current) => {
+      const chat = current[characterId];
+      return chat ? { ...current, [characterId]: { ...chat, messages: chat.messages.map((item) => (item.photo && open.has(item.photo.id) ? { ...item, photo: open.get(item.photo.id) } : item)) } } : current;
+    });
+  }
+
   async function enterChat(character: Character, cfg?: PairConfig) {
     if (!requireTelegram() || !addPair(character, cfg)) return;
     const picked = cfg ?? draftConfig;
     const story = storyOf(character, picked);
     setDetailId(null); setActiveId(character.id);
     const existing = chats[character.id];
-    if (existing?.messages.length && (!picked.storyId || !story || existing.storyId === story.id)) return;
+    if (existing?.messages.length && (!picked.storyId || !story || existing.storyId === story.id)) { void syncPhotos(character.id, existing.storyId, existing.messages); return; }
     // Server-side in-character opener for the chosen story; fall back to the bundled text.
-    const result = await callApi<{ opener?: string }>("opener", { characterId: character.id, storyId: story?.id });
+    const result = await callApi<{ opener?: string; photo?: ChatPhoto | null }>("opener", { characterId: character.id, storyId: story?.id });
     const content = result.ok && result.data.opener ? result.data.opener : story?.opener ?? character.opening;
     const opener: Message = { id: uid(), role: "assistant", content, createdAt: Date.now() };
+    const extra = result.ok && result.data.photo ? [photoMessage(result.data.photo)] : [];
     // A different story on an existing chat continues it: she just writes again.
-    setChats((current) => ({ ...current, [character.id]: { characterId: character.id, storyId: story?.id, updatedAt: Date.now(), messages: [...(current[character.id]?.messages || []), opener] } }));
+    setChats((current) => ({ ...current, [character.id]: { characterId: character.id, storyId: story?.id, updatedAt: Date.now(), messages: [...(current[character.id]?.messages || []), opener, ...extra] } }));
   }
 
   async function submit(event: FormEvent) {
@@ -318,15 +289,16 @@ export default function Home() {
     setMessage(""); setTyping(true);
     const wait = new Promise((resolve) => window.setTimeout(resolve, 900 + Math.random() * 900));
     const config = app.configs[active.id] || defaultConfig();
-    const result = await callApi<{ reply?: string } & Partial<Economy>>("chat", {
+    const result = await callApi<{ reply?: string; photo?: ChatPhoto | null } & Partial<Economy>>("chat", {
       characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
       storyId: storyOf(active, config)?.id, scenario: active.scenario,
-      messages: messages.map(({ role, content }) => ({ role, content })),
+      messages: messages.filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
     });
     if (result.ok && result.data.reply) {
       await wait;
       const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now() };
-      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer] } }));
+      const extra = result.data.photo ? [photoMessage(result.data.photo)] : [];
+      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer, ...extra] } }));
       applyEconomy(result.data);
       setApp((current) => ({ ...current, messagesTotal: current.messagesTotal + 1 }));
       if (typeof result.data.energy === "number" && result.data.energy < ENERGY_PER_MESSAGE) setEnergyOut(true);
@@ -340,6 +312,34 @@ export default function Home() {
       else toast(result.data.error || "Не удалось получить ответ");
     }
     setTyping(false);
+  }
+
+  /** Locked photo bubble: pay once, then the blur comes off. */
+  async function openPhoto(characterId: string, messageId: string, photo: ChatPhoto) {
+    if (!requireTelegram() || photoBusy) return;
+    setPhotoBusy(photo.id);
+    const result = await callApi<{ photo?: ChatPhoto; coins?: number }>("photo/open", { photoId: photo.id });
+    setPhotoBusy(null);
+    if (typeof result.data.coins === "number") applyCoins(result.data.coins);
+    if (result.ok && result.data.photo) return patchMessage(characterId, messageId, { photo: normPhoto(result.data.photo) });
+    if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
+    toast(result.status === 404 ? "Фото недоступно" : result.data.error || "Не удалось открыть фото");
+  }
+
+  /** «Фото сейчас»: a fresh photo for the current scene, PHOTO_UNLOCK_COST coins. */
+  async function requestPhoto(character: Character) {
+    if (!requireTelegram() || photoBusy) return;
+    const story = storyOf(character, app.configs[character.id]);
+    const storyId = activeChat?.storyId ?? story?.id;
+    setPhotoBusy("request");
+    const result = await callApi<{ photo?: ChatPhoto; coins?: number }>("photo/request", { characterId: character.id, storyId });
+    setPhotoBusy(null);
+    if (typeof result.data.coins === "number") applyCoins(result.data.coins);
+    if (result.ok && result.data.photo) return pushMessages(character.id, storyId, photoMessage(result.data.photo));
+    if (result.status === 409) return toast("Скоро будет — фото готовятся");
+    if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
+    if (result.status === 429) return toast("Подожди немного — фото уже готовится");
+    toast(result.status === 502 ? "Не получилось, монеты вернули" : result.data.error || "Не удалось получить фото");
   }
 
   function ageYes() {
@@ -360,6 +360,7 @@ export default function Home() {
     setDraftConfig((current) => ({ ...current, tone: "mature" }));
     setAdultOpen(false);
   }
+
 
   async function claimDaily() {
     if (!requireTelegram()) return;
@@ -486,27 +487,31 @@ export default function Home() {
       if (me && `${me.energy}|${me.coins}` !== before) { toast("Баланс пополнен"); return; }
     }
   }
-  const nav: { id: Section; icon: IconId; label: string }[] = [
-    { id: "feed", icon: "home", label: "Лента" },
+
+  const nav: { id: Section; icon: "home" | "chats" | "user"; label: string }[] = [
+    { id: "feed", icon: "home", label: "Девушки" },
     { id: "pairs", icon: "chats", label: "Чаты" },
-    { id: "shop", icon: "bag", label: "Магазин" },
-    { id: "tasks", icon: "tasks", label: "Задания" },
     { id: "profile", icon: "user", label: "Профиль" },
   ];
-
 
   return (
     <main className="app">
       <header className="topbar">
         <div className="topbar-in">
           <span className="wordmark">Твоя</span>
-          <button className="balance-pill" onClick={() => goShop("packs")} aria-label={`Энергия ${app.energy}, монеты ${app.coins}. Открыть магазин`}>
-            <BoltIcon size={14} />
-            <b>{app.energy}</b>
-            <i className="sep" aria-hidden="true">·</i>
-            <CoinIcon size={14} />
-            <b>{app.coins}</b>
-          </button>
+          <div className="topbar-end">
+            <button className="icon-btn gift-btn" onClick={() => setSheet("tasks")} aria-label={available ? `Задания и подарки: доступно ${available}` : "Задания и подарки"}>
+              <AppIcon id="gift" size={20} />
+              {Boolean(app.server && !app.server.daily.claimed_today) && <i className="unread" aria-hidden="true" />}
+            </button>
+            <button className="balance-pill" onClick={() => goShop("packs")} aria-label={`Энергия ${app.energy}, монеты ${app.coins}. Открыть магазин`}>
+              <BoltIcon size={14} />
+              <b>{app.energy}</b>
+              <i className="sep" aria-hidden="true">·</i>
+              <CoinIcon size={14} />
+              <b>{app.coins}</b>
+            </button>
+          </div>
         </div>
       </header>
       {notice && (
@@ -537,50 +542,42 @@ export default function Home() {
           onToggleType={(type) => setSelectedTypes((value) => { const next = new Set(value); next.has(type) ? next.delete(type) : next.add(type); return next; })}
           onClearAll={() => { setSelectedTypes(new Set()); setCategory("all"); }}
           onReply={(character) => enterChat(character, app.configs[character.id] || defaultConfig())}
-          onStory={(character, story) => enterChat(character, { ...(app.configs[character.id] || defaultConfig()), storyId: story.id, scenario: Math.max(0, (stories[character.id] || []).indexOf(story)) })}
+          onStory={(character, story) => enterChat(character, { ...(app.configs[character.id] || defaultConfig()), storyId: story.id, scenario: Math.max(0, getStories(character.id).indexOf(story)) })}
+          onCreate={openCreator}
         />
       )}
       {section === "pairs" && (
-        <PairsScreen pairIds={app.pairs} chats={chatList} onChat={(id) => setActiveId(id)} onCatalog={() => go("feed")} />
+        <PairsScreen pairIds={app.pairs} chats={chatList} mine={customChars} onChat={(id) => setActiveId(id)} onOpenMine={openDetail} onCatalog={() => go("feed")} />
       )}
-      {section === "shop" && (
-        <ShopScreen
-          energy={app.energy}
-          coins={app.coins}
-          tab={shopTab}
-          selectedPack={selectedPack}
-          onSelectPack={setSelectedPack}
-          paying={paying}
-          onPay={() => pay(selectedPack)}
-          onExchange={exchange}
-          filters={shopFilter}
-          owned={app.owned}
-          onFilter={(id) => setShopFilter((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; })}
-          onBuy={buyShopItem}
-        />
-      )}
-      {section === "tasks" && <TasksScreen app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} />}
       {section === "profile" && (
         <ProfileScreen
           user={user}
           app={app}
+          available={available}
+          mine={customChars}
           onToggle={(key) => {
             if (key === "initiative" && !guest) void callApi("settings", { initiative: !app.settings.initiative });
             setApp((current) => ({ ...current, settings: { ...current.settings, [key]: !current.settings[key] } }));
           }}
           onShop={() => goShop("packs")}
+          onTasks={() => setSheet("tasks")}
+          onOpenMine={openDetail}
+          onCreate={openCreator}
           onNotice={toast}
         />
       )}
 
-      <nav className="main-nav" aria-label="Разделы">
-        {nav.map((item) => (
-          <button key={item.id} className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { if (item.id === "shop") setShopTab("packs"); go(item.id); }}>
-            <AppIcon id={item.icon} size={22} />
-            <span>{item.label}</span>
-          </button>
-        ))}
-      </nav>
+      <div className="dock">
+        <nav className="main-nav" aria-label="Разделы">
+          {nav.map((item) => (
+            <button key={item.id} className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => go(item.id)}>
+              <AppIcon id={item.icon} size={22} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+        <button className="plus-btn" aria-label="Создать героиню" onClick={openCreator}><AppIcon id="plus" size={24} /></button>
+      </div>
       {detail && (
         <CharacterSheet
           character={detail}
@@ -594,7 +591,7 @@ export default function Home() {
           onClose={() => setDetailId(null)}
           onPair={() => addPair(detail)}
           onChat={() => enterChat(detail)}
-          onStart={(story) => enterChat(detail, { ...draftConfig, storyId: story.id, scenario: Math.max(0, (stories[detail.id] || []).indexOf(story)) })}
+          onStart={(story) => enterChat(detail, { ...draftConfig, storyId: story.id, scenario: Math.max(0, getStories(detail.id).indexOf(story)) })}
           onTelegram={(story) => {
             if (!requireTelegram()) return;
             const webApp = window.Telegram?.WebApp;
@@ -607,19 +604,62 @@ export default function Home() {
       {active && (
         <ChatView
           character={active}
-          story={(stories[active.id] || []).find((item) => item.id === activeChat?.storyId) ?? storyOf(active, app.configs[active.id])}
+          story={getStories(active.id).find((item) => item.id === activeChat?.storyId) ?? storyOf(active, app.configs[active.id])}
           chat={activeChat}
           typing={typing}
           message={message}
           energy={app.energy}
+          photosEnabled={app.photosEnabled}
+          photoBusy={photoBusy}
           onMessage={setMessage}
           onSubmit={submit}
           onClose={() => setActiveId(null)}
           onProfile={() => openDetail(active)}
           onEnergy={() => (lowEnergy ? setEnergyOut(true) : goShop("packs"))}
+          onOpenPhoto={(messageId, photo) => openPhoto(active.id, messageId, photo)}
+          onRequestPhoto={() => requestPhoto(active)}
+          onViewPhoto={setViewer}
           listRef={listRef}
         />
       )}
+      {creatorOpen && (
+        <Creator
+          coins={app.coins}
+          toast={toast}
+          applyCoins={applyCoins}
+          onClose={() => setCreatorOpen(false)}
+          onShop={() => goShop("packs")}
+          onCreated={({ character, stories: list }) => {
+            const created = registerCustom({ ...character, stories: list });
+            setCustomChars((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+            setCreatorOpen(false);
+            window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
+            openDetail(created);
+            toast(`${created.name} ожила`);
+          }}
+        />
+      )}
+      {sheet === "shop" && (
+        <ShopSheet
+          energy={app.energy}
+          coins={app.coins}
+          tab={shopTab}
+          selectedPack={selectedPack}
+          onSelectPack={setSelectedPack}
+          paying={paying}
+          onPay={() => pay(selectedPack)}
+          onExchange={exchange}
+          filters={shopFilter}
+          owned={app.owned}
+          onFilter={(id) => setShopFilter((value) => { const next = new Set(value); next.has(id) ? next.delete(id) : next.add(id); return next; })}
+          onBuy={buyShopItem}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet === "tasks" && (
+        <TasksSheet app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
+      )}
+      {viewer && <PhotoViewer photo={viewer} onClose={() => setViewer(null)} />}
       {energyOut && active && (
         <EnergySheet
           energy={app.energy}
@@ -666,63 +706,48 @@ export default function Home() {
   );
 }
 
-/* ---------- Shared building blocks ---------- */
+/* ---------- Screens ---------- */
 
-/** Photo with a calm placeholder (initial on --surface-2) when the file is missing or fails to load. Fills its positioned parent. */
-function Photo({ character, sizes, priority, position, alt = "" }: { character: Character; sizes: string; priority?: boolean; position?: string; alt?: string }) {
-  const [failed, setFailed] = useState(false);
-  const ref = useRef<HTMLImageElement>(null);
-  // An error that fired before hydration never reaches onError: re-check the element once mounted.
-  useEffect(() => { const el = ref.current; if (el && el.complete && el.naturalWidth === 0) setFailed(true); }, []);
+const COLLAGE = ["/creator/real-brunette.jpg", "/creator/anime-pink.jpg", "/creator/tmpl-kitsune.jpg"];
+
+function CreateCard({ onCreate }: { onCreate: () => void }) {
   return (
-    <span className="photo">
-      {failed ? (
-        <span className="ph" role={alt ? "img" : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : true}>{character.name.slice(0, 1)}</span>
-      ) : (
-        <Image ref={ref} src={character.image} alt={alt} fill sizes={sizes} priority={priority} style={position ? { objectPosition: position } : undefined} onError={() => setFailed(true)} />
-      )}
-    </span>
+    <article className="create-card">
+      <div className="collage" aria-hidden="true">
+        {COLLAGE.map((src) => <span className="collage-tile" key={src}><Pic src={src} sizes="33vw" /></span>)}
+      </div>
+      <div className="create-copy">
+        <h3>Создай свою</h3>
+        <p>Аниме или реализм — собери внешность и характер плитками</p>
+        <button className="btn primary block" onClick={onCreate}>Создать</button>
+      </div>
+    </article>
   );
 }
 
-function Avatar({ character }: { character: Character }) {
-  return <span className="ava"><Photo character={character} sizes="48px" /></span>;
-}
-
-function SectionHead({ title, children }: { title: string; children?: React.ReactNode }) {
-  return (
-    <div className="sh">
-      <h2>{title}</h2>
-      {children}
-    </div>
-  );
-}
-
-function Balances({ energy, coins }: { energy: number; coins: number }) {
-  return (
-    <div className="balances" role="group" aria-label="Баланс">
-      <div className="balance"><span className="big"><BoltIcon size={22} />{energy}</span><small>Энергия</small></div>
-      <div className="balance"><span className="big"><CoinIcon size={22} />{coins}</span><small>Монеты</small></div>
-    </div>
-  );
-}
-
-function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterOn, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, guest, selectedTypes, onToggleType, onClearAll, onReply, onStory }: {
+function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterOn, favorites, setCategory, setSort, setQuery, setSearchOpen, openFilters, openDetail, toggleFavorite, guest, selectedTypes, onToggleType, onClearAll, onReply, onStory, onCreate }: {
   filtered: Character[]; category: CategoryFilter; sort: "popular" | "new"; query: string; searchOpen: boolean; genderFilterOn: boolean; favorites: Set<string>;
   setCategory: (value: CategoryFilter) => void; setSort: (value: "popular" | "new") => void; setQuery: (value: string) => void; setSearchOpen: (value: boolean) => void;
   openFilters: () => void; openDetail: (value: Character) => void; toggleFavorite: (id: string) => void; guest: boolean;
-  selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearAll: () => void; onReply: (c: Character) => void; onStory: (c: Character, story: Story) => void;
+  selectedTypes: Set<string>; onToggleType: (type: string) => void; onClearAll: () => void; onReply: (c: Character) => void; onStory: (c: Character, story: Story) => void; onCreate: () => void;
 }) {
+  const [heroId, setHeroId] = useState(featuredList[0].id);
   const styleChips: { id: CharacterCategory; label: string }[] = [
     { id: "anime", label: "Аниме" },
     { id: "realistic", label: "Реализм" },
     { id: "roleplay", label: "Ролевые" },
   ];
+  const cards = filtered.map((character) => (
+    <CharacterCard key={character.id} character={character} favorite={favorites.has(character.id)} onFavorite={() => toggleFavorite(character.id)} onOpen={() => openDetail(character)} />
+  ));
+  // One full-width «Создай свою» card sits in the grid after the 6th heroine.
+  const at = Math.min(6, cards.length);
+  const gridNodes = query.trim() ? cards : [...cards.slice(0, at), <CreateCard key="create" onCreate={onCreate} />, ...cards.slice(at)];
   return (
     <section className="screen feed">
       {guest && <p className="note" role="status">{GUEST_NOTICE}</p>}
-      <FeaturedHero onOpen={openDetail} onReply={onReply} />
-      <InboxBlock onOpen={onStory} />
+      <FeaturedHero onOpen={openDetail} onReply={onReply} onPage={setHeroId} />
+      <InboxBlock exclude={heroId} onOpen={onStory} />
       <div className="chips" role="group" aria-label="Фильтр по стилю и типажу">
         <button className={category === "all" && !selectedTypes.size ? "chip active" : "chip"} aria-pressed={category === "all" && !selectedTypes.size} onClick={onClearAll}>Все</button>
         {styleChips.map((item) => (
@@ -755,11 +780,7 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterO
           </div>
         )}
         {filtered.length ? (
-          <div className="grid">
-            {filtered.map((character) => (
-              <CharacterCard key={character.id} character={character} favorite={favorites.has(character.id)} onFavorite={() => toggleFavorite(character.id)} onOpen={() => openDetail(character)} />
-            ))}
-          </div>
+          <div className="grid">{gridNodes}</div>
         ) : (
           <div className="empty"><p>Никого не нашли. Попробуй изменить фильтры.</p></div>
         )}
@@ -768,11 +789,11 @@ function FeedScreen({ filtered, category, sort, query, searchOpen, genderFilterO
   );
 }
 
-function InboxBlock({ onOpen }: { onOpen: (c: Character, story: Story) => void }) {
+function InboxBlock({ exclude, onOpen }: { exclude: string; onOpen: (c: Character, story: Story) => void }) {
   const [now, setNow] = useState<Date | null>(null);
   const [all, setAll] = useState(false);
   useEffect(() => { setNow(new Date()); }, []); // client only: avoids a server/client clock mismatch on hydration
-  const items = useMemo(inboxItems, []);
+  const items = useMemo(inboxItems, []).filter((item) => item.character.id !== exclude);
   if (!items.length) return null;
   const visible = all ? items : items.slice(0, 3);
   const more = items.length - 3;
@@ -791,7 +812,7 @@ function InboxBlock({ onOpen }: { onOpen: (c: Character, story: Story) => void }
                 <span className="row-sub">{previewLine(story.opener)}</span>
               </span>
               <span className="row-end">
-                <time>{now ? clock(new Date(now.getTime() - minutes * 60000)) : " "}</time>
+                <time>{now ? clock(new Date(now.getTime() - minutes * 60000)) : " "}</time>
                 <i className="unread" aria-hidden="true" />
               </span>
             </button>
@@ -802,13 +823,17 @@ function InboxBlock({ onOpen }: { onOpen: (c: Character, story: Story) => void }
   );
 }
 
-function FeaturedHero({ onOpen, onReply }: { onOpen: (c: Character) => void; onReply: (c: Character) => void }) {
+function FeaturedHero({ onOpen, onReply, onPage }: { onOpen: (c: Character) => void; onReply: (c: Character) => void; onPage: (id: string) => void }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState(0);
   const go = (index: number) => { const el = trackRef.current; if (el) el.scrollTo({ left: index * el.clientWidth, behavior: "smooth" }); };
   return (
     <section className="hero" aria-label="Выбор дня">
-      <div className="hero-track" ref={trackRef} onScroll={(event) => { const el = event.currentTarget; setPage(Math.round(el.scrollLeft / Math.max(1, el.clientWidth))); }}>
+      <div className="hero-track" ref={trackRef} onScroll={(event) => {
+        const el = event.currentTarget;
+        const index = Math.min(featuredList.length - 1, Math.round(el.scrollLeft / Math.max(1, el.clientWidth)));
+        setPage(index); onPage(featuredList[index].id);
+      }}>
         {featuredList.map((character, index) => (
           <article className="hero-slide" key={character.id} aria-label={`${character.name}, ${character.age}`}>
             <Photo character={character} sizes="(max-width: 520px) 100vw, 520px" priority={index === 0} />
@@ -817,7 +842,7 @@ function FeaturedHero({ onOpen, onReply }: { onOpen: (c: Character) => void; onR
             <span className="hero-label">Выбор дня</span>
             <div className="hero-copy">
               <h2>{character.name}, <span>{character.age}</span></h2>
-              <p>{hooks[character.id]}</p>
+              <p>{getHook(character.id)}</p>
               <button className="btn primary" onClick={() => onReply(character)}>{character.gender === "male" ? "Ответить ему" : "Ответить ей"}</button>
             </div>
           </article>
@@ -831,6 +856,7 @@ function FeaturedHero({ onOpen, onReply }: { onOpen: (c: Character) => void; onR
     </section>
   );
 }
+
 
 function AgeGate({ state, onYes, onNo, onBack }: { state: "pending" | "ask" | "denied" | "ok"; onYes: () => void; onNo: () => void; onBack: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -875,7 +901,7 @@ function CharacterCard({ character, favorite, onFavorite, onOpen }: { character:
         <span className="scrim" />
         <span className="poster-copy">
           <h3>{character.name} <span>{character.age}</span></h3>
-          <p>{hooks[character.id]}</p>
+          <p>{getHook(character.id)}</p>
         </span>
       </button>
       <button className={favorite ? "heart active" : "heart"} aria-label={favorite ? "Убрать из избранного" : "В избранное"} aria-pressed={favorite} onClick={onFavorite}>
@@ -885,11 +911,24 @@ function CharacterCard({ character, favorite, onFavorite, onOpen }: { character:
   );
 }
 
-function PairsScreen({ pairIds, chats, onChat, onCatalog }: { pairIds: string[]; chats: ChatRecord[]; onChat: (id: string) => void; onCatalog: () => void }) {
-  const rows = pairIds.map((id) => ({ c: characterById[id], chat: chats.find((item) => item.characterId === id) })).filter((row) => row.c);
+function PairsScreen({ pairIds, chats, mine, onChat, onOpenMine, onCatalog }: { pairIds: string[]; chats: ChatRecord[]; mine: CustomCharacter[]; onChat: (id: string) => void; onOpenMine: (c: Character) => void; onCatalog: () => void }) {
+  const rows = pairIds.map((id) => ({ c: getCharacter(id), chat: chats.find((item) => item.characterId === id) })).filter((row): row is { c: Character; chat: ChatRecord | undefined } => Boolean(row.c));
   return (
     <section className="screen">
       <h1 className="screen-title">Чаты</h1>
+      {mine.length > 0 && (
+        <section className="sec" aria-label="Мои героини">
+          <SectionHead title="Мои героини" />
+          <div className="my-row">
+            {mine.map((character) => (
+              <button key={character.id} className="mine-item" onClick={() => onOpenMine(character)}>
+                <Avatar character={character} size={56} />
+                <span>{character.name}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {rows.length ? (
         <ul className="list">
           {rows.map(({ c, chat }) => (
@@ -898,7 +937,7 @@ function PairsScreen({ pairIds, chats, onChat, onCatalog }: { pairIds: string[];
                 <Avatar character={c} />
                 <span className="row-body">
                   <span className="row-title"><span>{c.name}, {c.age}</span></span>
-                  <span className="row-sub">{chat?.messages.at(-1)?.content || c.opening}</span>
+                  <span className="row-sub">{lastLine(chat) || c.opening}</span>
                 </span>
                 <span className="row-end">
                   {chat ? <time>{clock(new Date(chat.updatedAt))}</time> : <AppIcon id="chevronRight" size={16} />}
@@ -918,226 +957,6 @@ function PairsScreen({ pairIds, chats, onChat, onCatalog }: { pairIds: string[];
   );
 }
 
-function ShopScreen({ energy, coins, tab, selectedPack, onSelectPack, paying, onPay, onExchange, filters, owned, onFilter, onBuy }: {
-  energy: number; coins: number; tab: ShopTab; selectedPack: string; onSelectPack: (id: string) => void; paying: boolean; onPay: () => void;
-  onExchange: (amount: number) => void; filters: Set<ShopCategory>; owned: string[]; onFilter: (id: ShopCategory) => void; onBuy: (id: string, price: number) => void;
-}) {
-  const [amount, setAmount] = useState(1);
-  const exchangeRef = useRef<HTMLElement>(null);
-  const chosen = packs.find((pack) => pack.id === selectedPack) ?? packs[0];
-  const maxAmount = Math.max(1, coins);
-  const safeAmount = Math.min(Math.max(1, amount), maxAmount);
-  // Opened via «?tab=exchange» or the energy sheet: bring the exchange section into view.
-  useEffect(() => {
-    if (tab !== "exchange") return;
-    const timer = window.setTimeout(() => exchangeRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
-    return () => window.clearTimeout(timer);
-  }, [tab]);
-  return (
-    <section className="screen">
-      <h1 className="screen-title">Магазин</h1>
-      <Balances energy={energy} coins={coins} />
-      <section className="sec">
-        <SectionHead title="Пакеты"><span className="note">Энергия — общение, монеты — фото</span></SectionHead>
-        <div className="list" role="radiogroup" aria-label="Пакеты">
-          {packs.map((pack) => (
-            <button key={pack.id} role="radio" aria-checked={pack.id === chosen.id} className="row" onClick={() => onSelectPack(pack.id)}>
-              <span className="radio">{pack.id === chosen.id && <AppIcon id="check" size={14} />}</span>
-              <span className="row-body">
-                <span className="row-title"><span>{pack.name}</span>{pack.badge && <em className="pill">{pack.badge}</em>}</span>
-                <span className="row-sub num"><BoltIcon size={13} className="ico" /> {pack.energy} &nbsp;<CoinIcon size={13} className="ico" /> {pack.coins}</span>
-              </span>
-              <span className="row-end inline num" style={{ color: "var(--text)", fontSize: "var(--fs-body)", lineHeight: "20px" }}>{pack.stars} <StarIcon size={16} /></span>
-            </button>
-          ))}
-        </div>
-        <div className="paybar">
-          <button className="btn primary block" disabled={paying} onClick={onPay}>
-            {paying ? "Открываю счёт…" : <>Оплатить {chosen.stars} <StarIcon size={16} /></>}
-          </button>
-        </div>
-      </section>
-      <section className="sec" ref={exchangeRef}>
-        <SectionHead title="Обмен" />
-        <div className="card">
-          <p className="note">1 монета = {COINS_TO_ENERGY} энергии. Обратный обмен недоступен.</p>
-          <div className="stepper" role="group" aria-label="Количество монет">
-            <button className="icon-btn" aria-label="Меньше" disabled={safeAmount <= 1} onClick={() => setAmount(Math.max(1, safeAmount - 1))}><AppIcon id="back" size={18} /></button>
-            <span className="value"><CoinIcon size={22} />{safeAmount}</span>
-            <button className="icon-btn" aria-label="Больше" disabled={safeAmount >= maxAmount || coins === 0} onClick={() => setAmount(Math.min(maxAmount, safeAmount + 1))}><AppIcon id="chevronRight" size={18} /></button>
-          </div>
-          {coins > 1 && (
-            <div className="chips">
-              {[10, 50].filter((value) => value <= coins).map((value) => <button key={value} className="chip" onClick={() => setAmount(value)}>{value}</button>)}
-              <button className="chip" onClick={() => setAmount(coins)}>Все</button>
-            </div>
-          )}
-          <p className="exchange-result">Получишь <BoltIcon size={14} /> <b className="num">+{safeAmount * COINS_TO_ENERGY}</b></p>
-          <button className="btn primary block" disabled={coins < 1} onClick={() => { onExchange(safeAmount); setAmount(1); }}>{coins < 1 ? "Нет монет" : "Обменять"}</button>
-        </div>
-      </section>
-      <section className="sec">
-        <SectionHead title="Предметы за монеты" />
-        <div className="chips">
-          {shopCategories.map((cat) => (
-            <button key={cat.id} className={filters.has(cat.id) ? "chip active" : "chip"} aria-pressed={filters.has(cat.id)} onClick={() => onFilter(cat.id)}>{cat.label}</button>
-          ))}
-        </div>
-        <div className="grid">
-          {shopItems.filter((item) => filters.has(item.category)).map((item) => {
-            const isOwned = owned.includes(item.id);
-            return (
-              <article className="item" key={item.id}>
-                <AppIcon id={item.art} size={28} className="art" />
-                <h3>{item.title}</h3>
-                <p>{item.description}</p>
-                {item.preview && <p>Примерка доступна</p>}
-                <button className="btn secondary sm" disabled={isOwned} onClick={() => onBuy(item.id, item.price)}>
-                  {isOwned ? <><AppIcon id="check" size={16} /> В коллекции</> : <span className="num" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>{item.price} <CoinIcon size={16} /></span>}
-                </button>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-    </section>
-  );
-}
-
-const TASK_ICONS: Record<string, IconId> = { first_message: "message", messages: "message", favorite: "heart", pair: "sparkle", invite: "users", home_screen: "home", notifications: "bell", channel: "send" };
-const ACTION_LABEL: Record<string, string> = { home_screen: "Добавить", notifications: "Разрешить", channel: "Открыть" };
-
-function CurrencyIcon({ currency, size = 16 }: { currency: Currency; size?: number }) {
-  return currency === "energy" ? <BoltIcon size={size} /> : <CoinIcon size={size} />;
-}
-
-function copyReferral(link: string, onNotice: (text: string) => void) {
-  if (!link) return onNotice("Ссылка пока недоступна");
-  void Promise.resolve(navigator.clipboard?.writeText(link)).then(() => onNotice("Ссылка скопирована"), () => onNotice("Не удалось скопировать"));
-}
-
-function shareReferral(link: string, onNotice: (text: string) => void) {
-  if (!link) return onNotice("Ссылка пока недоступна");
-  const url = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Познакомься с ней в Твоей — AI-собеседницы 18+")}`;
-  const webApp = window.Telegram?.WebApp;
-  if (webApp?.openTelegramLink) webApp.openTelegramLink(url);
-  else window.open(url, "_blank", "noopener");
-}
-
-function Reward({ rewards }: { rewards: Reward[] }) {
-  return <span className="reward num">{rewards.map((reward) => <span key={reward.currency} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}><CurrencyIcon currency={reward.currency} size={14} />+{reward.amount}</span>)}</span>;
-}
-
-function TasksScreen({ app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: {
-  app: AppState; now: number; favorites: number; homeStatus: "hidden" | "idle" | "added"; localDone: Set<string>;
-  onDaily: () => void; onClaim: (id: string) => void; onAction: (id: string) => void; onNotice: (text: string) => void;
-}) {
-  const server = app.server;
-  const daily = server?.daily;
-  const rewards = daily?.rewards ?? PREVIEW_REWARDS;
-  const streakDay = daily?.streak_day ?? 1;
-  const claimedToday = Boolean(daily?.claimed_today);
-  const streak = claimedToday ? streakDay : Math.max(0, streakDay - 1);
-  const nextReward = rewards[(claimedToday ? streakDay % 7 : streakDay - 1)];
-  const untilNext = daily?.next_claim_at && now ? Date.parse(daily.next_claim_at) - now : 0;
-  const localProgress = (id: string, fallback: number) =>
-    id === "favorite" ? favorites : id === "pair" ? app.pairs.length : id === "messages" || id === "first_message" ? app.messagesTotal
-      : id === "home_screen" ? (homeStatus === "added" ? 1 : 0) : id === "notifications" ? (localDone.has(id) ? 1 : 0) : fallback;
-  const tasks = (server?.tasks ?? PREVIEW_TASKS)
-    .filter((task) => task.id !== "home_screen" || homeStatus !== "hidden")
-    .map((task) => ({ ...task, progress: task.claimed ? task.goal : task.id === "invite" ? task.progress : Math.min(localProgress(task.id, task.progress), task.goal) }));
-  const referral = server?.referral;
-  const streakWord = streak === 1 ? "день" : streak >= 2 && streak <= 4 ? "дня" : "дней";
-  return (
-    <section className="screen">
-      <h1 className="screen-title">Задания</h1>
-      <section className="sec">
-        <SectionHead title="Ежедневный подарок"><span className="note">Серия: {streak} {streakWord}</span></SectionHead>
-        <div className="days">
-          {rewards.map((reward, index) => {
-            const day = index + 1;
-            const done = day < streakDay || (day === streakDay && claimedToday);
-            const current = day === streakDay && !claimedToday;
-            return (
-              <span className={current ? "day current" : done ? "day done" : "day"} key={day} aria-label={`День ${day}: ${rewardText(reward)}${done ? ", получено" : ""}`}>
-                <CurrencyIcon currency={reward.currency} size={14} />
-                <b>{reward.amount}</b>
-                {done ? <AppIcon id="check" size={12} /> : <span>{day}</span>}
-              </span>
-            );
-          })}
-        </div>
-        <button className="btn primary block" onClick={onDaily} disabled={claimedToday || !daily}>
-          {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : <>Получить +{rewards[streakDay - 1]?.amount ?? 5} {rewards[streakDay - 1] && <CurrencyIcon currency={rewards[streakDay - 1].currency} />}</>}
-        </button>
-        <p className="note">
-          {claimedToday && nextReward && untilNext > 0 ? <>Завтра +{nextReward.amount} через {hoursMinutes(untilNext)}. </> : null}
-          Пропуск дня обнуляет серию.
-        </p>
-      </section>
-      <section className="sec">
-        <SectionHead title="Задания" />
-        <ul className="list">
-          {tasks.map((task) => {
-            if (task.id === "invite") {
-              return (
-                <li key={task.id}>
-                  <div className="row">
-                    <span className="ava"><AppIcon id="users" size={22} /></span>
-                    <span className="row-body">
-                      <span className="row-title"><span>{task.title}</span></span>
-                      <span className="row-sub wrap">{task.text}</span>
-                      <span className="row-sub">Приглашено {referral?.invited ?? 0} · Активировали {referral?.activated ?? 0}</span>
-                    </span>
-                    <span className="row-end">
-                      <Reward rewards={task.rewards} />
-                      <button className="btn secondary sm" onClick={() => shareReferral(referral?.link ?? "", onNotice)}>Поделиться</button>
-                    </span>
-                  </div>
-                </li>
-              );
-            }
-            const done = task.progress >= task.goal;
-            const actionLabel = ACTION_LABEL[task.id];
-            // Telegram-prompt tasks: the action comes first, the claim follows (channel: open, then verify).
-            const needsAction = Boolean(actionLabel) && (task.id === "channel" || !done);
-            return (
-              <li key={task.id}>
-                <div className="row">
-                  <span className="ava"><AppIcon id={TASK_ICONS[task.id] ?? "sparkle"} size={22} /></span>
-                  <span className="row-body">
-                    <span className="row-title"><span>{task.title}</span></span>
-                    <span className="row-sub wrap">{task.text}</span>
-                    {task.goal > 1 && (
-                      <span className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={task.goal} aria-valuenow={task.progress} aria-label={`Прогресс: ${task.progress} из ${task.goal}`}>
-                        <i style={{ width: `${Math.min(100, (task.progress / task.goal) * 100)}%` }} />
-                      </span>
-                    )}
-                  </span>
-                  <span className="row-end">
-                    <Reward rewards={task.rewards} />
-                    {task.claimed ? (
-                      <button className="btn secondary sm" disabled aria-label="Получено"><AppIcon id="check" size={16} /></button>
-                    ) : needsAction ? (
-                      <>
-                        <button className="btn secondary sm" onClick={() => onAction(task.id)}>{actionLabel}</button>
-                        {task.id === "channel" && <button className="btn text sm" onClick={() => onClaim(task.id)}>Проверить</button>}
-                      </>
-                    ) : (
-                      done ? <button className="btn primary sm" aria-label="Забрать награду" onClick={() => onClaim(task.id)}>Забрать</button>
-                        : task.goal > 1 ? <span className="row-meta">{task.progress}/{task.goal}</span> : null
-                    )}
-                  </span>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-    </section>
-  );
-}
-
 function UserAvatar({ user, name }: { user: TelegramUser; name: string }) {
   const [failed, setFailed] = useState(false);
   return (
@@ -1147,7 +966,10 @@ function UserAvatar({ user, name }: { user: TelegramUser; name: string }) {
   );
 }
 
-function ProfileScreen({ user, app, onToggle, onShop, onNotice }: { user: TelegramUser; app: AppState; onToggle: (key: keyof AppState["settings"]) => void; onShop: () => void; onNotice: (text: string) => void }) {
+function ProfileScreen({ user, app, available, mine, onToggle, onShop, onTasks, onOpenMine, onCreate, onNotice }: {
+  user: TelegramUser; app: AppState; available: number; mine: CustomCharacter[]; onToggle: (key: keyof AppState["settings"]) => void;
+  onShop: () => void; onTasks: () => void; onOpenMine: (c: Character) => void; onCreate: () => void; onNotice: (text: string) => void;
+}) {
   const name = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Гость";
   const toggles: { key: keyof AppState["settings"]; title: string; text: string }[] = [
     { key: "initiative", title: "Инициатива персонажа", text: "Персонаж сможет начать следующий разговор" },
@@ -1168,9 +990,53 @@ function ProfileScreen({ user, app, onToggle, onShop, onNotice }: { user: Telegr
         </div>
       </div>
       <section className="sec">
-        <SectionHead title="Баланс" />
         <Balances energy={app.energy} coins={app.coins} />
         <button className="btn secondary block" onClick={onShop}><AppIcon id="plus" size={16} /> Пополнить</button>
+      </section>
+      <ul className="list">
+        <li>
+          <button className="row" onClick={onTasks}>
+            <span className="row-body"><span className="row-title"><span>Задания и подарки</span></span></span>
+            <span className="row-end inline">
+              {available > 0 && <em className="pill">+{available} доступно</em>}
+              <AppIcon id="chevronRight" size={16} />
+            </span>
+          </button>
+        </li>
+      </ul>
+      <section className="sec">
+        <SectionHead title="Мои героини" />
+        <ul className="list">
+          {mine.map((character) => (
+            <li key={character.id}>
+              <button className="row" onClick={() => onOpenMine(character)}>
+                <Avatar character={character} />
+                <span className="row-body">
+                  <span className="row-title"><span>{character.name}, {character.age}</span></span>
+                  <span className="row-sub">{character.subtitle}</span>
+                </span>
+                <span className="row-end"><AppIcon id="chevronRight" size={16} /></span>
+              </button>
+            </li>
+          ))}
+          <li>
+            <button className="row" onClick={onCreate}>
+              <span className="ava"><AppIcon id="plus" size={22} /></span>
+              <span className="row-body"><span className="row-title"><span>{mine.length ? "Создать ещё" : "Создать героиню"}</span></span></span>
+              <span className="row-end"><AppIcon id="chevronRight" size={16} /></span>
+            </button>
+          </li>
+        </ul>
+      </section>
+      <section className="sec">
+        <SectionHead title="Пригласи друга" />
+        <div className="card">
+          <p className="note">После первых 10 сообщений друга: тебе +30 энергии и +10 монет, ему +20 энергии</p>
+          <button className="btn secondary block" onClick={() => copyReferral(app.server?.referral.link ?? "", onNotice)}>
+            <AppIcon id="link" size={16} />
+            Копировать ссылку
+          </button>
+        </div>
       </section>
       <section className="sec">
         <SectionHead title="Настройки" />
@@ -1190,16 +1056,6 @@ function ProfileScreen({ user, app, onToggle, onShop, onNotice }: { user: Telegr
           ))}
         </ul>
       </section>
-      <section className="sec">
-        <SectionHead title="Пригласи друга" />
-        <div className="card">
-          <p className="note">После первых 10 сообщений друга: тебе +30 энергии и +10 монет, ему +20 энергии</p>
-          <button className="btn secondary block" onClick={() => copyReferral(app.server?.referral.link ?? "", onNotice)}>
-            <AppIcon id="link" size={16} />
-            Копировать ссылку
-          </button>
-        </div>
-      </section>
       <ul className="list">
         <li>
           <button className="row" onClick={() => onNotice("Напиши администратору бота в Telegram")}>
@@ -1218,8 +1074,76 @@ function ProfileScreen({ user, app, onToggle, onShop, onNotice }: { user: Telegr
   );
 }
 
+function ChatView({ character, story, chat, typing, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
+  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
+  onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void;
+  onOpenPhoto: (messageId: string, photo: ChatPhoto) => void; onRequestPhoto: () => void; onViewPhoto: (photo: ChatPhoto) => void; listRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [camOpen, setCamOpen] = useState(false);
+  const canSend = Math.floor(energy / ENERGY_PER_MESSAGE);
+  const caption = typing ? "печатает…" : story ? (story.mode === "chat" ? "переписка" : "ролевая история") : "в сети";
+  return (
+    <section className="chat">
+      <header className="chat-head">
+        <div className="chat-head-in">
+          <button className="icon-btn ghost" aria-label="Назад" onClick={onClose}><AppIcon id="back" size={22} /></button>
+          <button className="chat-person" onClick={onProfile}>
+            <Avatar character={character} />
+            <span className="row-body">
+              <span className="row-title"><span>{character.name}, {character.age}</span></span>
+              <span className="row-sub">{caption}</span>
+            </span>
+          </button>
+          <button className="balance-pill" onClick={onEnergy} aria-label={`Энергия: ${energy}. Сообщение стоит ${ENERGY_PER_MESSAGE}`}>
+            <BoltIcon size={14} />
+            <b>{energy}</b>
+          </button>
+        </div>
+      </header>
+      <div className="msgs" ref={listRef}>
+        {chat?.messages.flatMap((item) => {
+          if (item.photo) {
+            const photo = item.photo;
+            return [<PhotoBubble key={item.id} photo={photo} busy={photoBusy === photo.id} onOpen={() => onOpenPhoto(item.id, photo)} onView={() => onViewPhoto(photo)} />];
+          }
+          const mine = item.role === "user";
+          // Chat mode: every line of her reply is its own bubble, like several texts in a row.
+          const parts = !mine && story?.mode === "chat" ? item.content.split("\n").filter((line) => line.trim()) : [item.content];
+          return (parts.length ? parts : [item.content]).map((part, index) => (
+            <div key={`${item.id}-${index}`} className={`message ${mine ? "mine" : "theirs"}`}>{renderMessage(part)}</div>
+          ));
+        })}
+        {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
+        {photoBusy === "request" && <div className="message theirs typing" aria-label="готовит фото"><i /><i /><i /></div>}
+        {canSend <= 5 && canSend > 0 && <p className="limit">Энергии хватит на {canSend} сообщ.</p>}
+        {canSend === 0 && (
+          <button className="limit" onClick={onEnergy}>
+            Энергия закончилась
+            <small>Пополнить или обменять монеты</small>
+          </button>
+        )}
+      </div>
+      <form className="composer" onSubmit={onSubmit}>
+        {camOpen && photosEnabled && (
+          <div className="cam-pop">
+            <button type="button" className="btn secondary" disabled={photoBusy !== null} onClick={() => { setCamOpen(false); onRequestPhoto(); }}>
+              Фото сейчас · <span className="num">{PHOTO_UNLOCK_COST}</span> <CoinIcon size={16} />
+            </button>
+          </div>
+        )}
+        {photosEnabled && (
+          <button type="button" className="cam" aria-label="Фото сейчас" aria-expanded={camOpen} onClick={() => setCamOpen(!camOpen)}><AppIcon id="image" size={20} /></button>
+        )}
+        <input aria-label="Сообщение" value={message} disabled={typing} onFocus={() => setCamOpen(false)} onChange={(event) => onMessage(event.target.value)} placeholder={typing ? `${character.name} печатает…` : "Сообщение"} />
+        <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || typing}><AppIcon id="send" size={20} /></button>
+      </form>
+    </section>
+  );
+}
+
+
 function CharacterSheet({ character, unlocked, coins, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onTelegram, onUnlock }: { character: Character; unlocked: number[]; coins: number; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onTelegram: (story: Story) => void; onUnlock: (index: number) => void }) {
-  const storyList = stories[character.id] || [];
+  const storyList = getStories(character.id);
   const [peekId, setPeekId] = useState<string | null>(null);
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-label={character.name}>
@@ -1236,7 +1160,7 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
         <div className="cs-body">
           <div className="cs-name">
             <h1>{character.name}, {character.age}</h1>
-            <p>{character.subtitle} · {fmt(character.chats)} чатов</p>
+            <p>{isCustom(character) ? character.subtitle : `${character.subtitle} · ${fmt(character.chats)} чатов`}</p>
           </div>
           <div className="chips" aria-label="Черты характера">
             {character.types.map((type) => <span className="chip" key={type}>{type}</span>)}
@@ -1245,7 +1169,7 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
             <SectionHead title="История" />
             <p>{character.description} {character.scenario}</p>
           </section>
-          <section className="sec">
+          {!isCustom(character) && <section className="sec">
             <SectionHead title="Фото" />
             <div className="tiles">
               {(["top", "center", "bottom"] as const).map((pos, index) => unlocked.includes(index) ? (
@@ -1261,7 +1185,7 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
               ))}
             </div>
             {coins < PHOTO_UNLOCK_COST && unlocked.length < 3 && <p className="note">Фото открываются за монеты — пополнить можно в магазине</p>}
-          </section>
+          </section>}
           <section className="sec">
             <SectionHead title="Истории" />
             {storyList.map((item) => {
@@ -1312,53 +1236,6 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
         </div>
       </section>
     </div>
-  );
-}
-
-function ChatView({ character, story, chat, typing, message, energy, onMessage, onSubmit, onClose, onProfile, onEnergy, listRef }: { character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; energy: number; onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void; listRef: React.RefObject<HTMLDivElement | null> }) {
-  const canSend = Math.floor(energy / ENERGY_PER_MESSAGE);
-  const caption = typing ? "печатает…" : story ? (story.mode === "chat" ? "переписка" : "ролевая история") : "в сети";
-  return (
-    <section className="chat">
-      <header className="chat-head">
-        <div className="chat-head-in">
-          <button className="icon-btn ghost" aria-label="Назад" onClick={onClose}><AppIcon id="back" size={22} /></button>
-          <button className="chat-person" onClick={onProfile}>
-            <Avatar character={character} />
-            <span className="row-body">
-              <span className="row-title"><span>{character.name}, {character.age}</span></span>
-              <span className="row-sub">{caption}</span>
-            </span>
-          </button>
-          <button className="balance-pill" onClick={onEnergy} aria-label={`Энергия: ${energy}. Сообщение стоит ${ENERGY_PER_MESSAGE}`}>
-            <BoltIcon size={14} />
-            <b>{energy}</b>
-          </button>
-        </div>
-      </header>
-      <div className="msgs" ref={listRef}>
-        {chat?.messages.flatMap((item) => {
-          const mine = item.role === "user";
-          // Chat mode: every line of her reply is its own bubble, like several texts in a row.
-          const parts = !mine && story?.mode === "chat" ? item.content.split("\n").filter((line) => line.trim()) : [item.content];
-          return (parts.length ? parts : [item.content]).map((part, index) => (
-            <div key={`${item.id}-${index}`} className={`message ${mine ? "mine" : "theirs"}`}>{renderMessage(part)}</div>
-          ));
-        })}
-        {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
-        {canSend <= 5 && canSend > 0 && <p className="limit">Энергии хватит на {canSend} сообщ.</p>}
-        {canSend === 0 && (
-          <button className="limit" onClick={onEnergy}>
-            Энергия закончилась
-            <small>Пополнить или обменять монеты</small>
-          </button>
-        )}
-      </div>
-      <form className="composer" onSubmit={onSubmit}>
-        <input aria-label="Сообщение" value={message} disabled={typing} onChange={(event) => onMessage(event.target.value)} placeholder={typing ? `${character.name} печатает…` : "Сообщение"} />
-        <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || typing}><AppIcon id="send" size={20} /></button>
-      </form>
-    </section>
   );
 }
 
