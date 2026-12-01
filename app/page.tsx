@@ -211,6 +211,7 @@ export default function Home() {
 
   const active = activeId ? getCharacter(activeId) : undefined;
   const detail = detailId ? getCharacter(detailId) : undefined;
+  const [galleries, setGalleries] = useState<Record<string, ChatPhoto[]>>({});
   const activeChat = activeId ? chats[activeId] : undefined;
   const lowEnergy = app.energy < ENERGY_PER_MESSAGE;
   const available = availableCount({ app, favorites: favorites.size, homeStatus, localDone });
@@ -667,6 +668,32 @@ export default function Home() {
   }
 
   /** Locked photo bubble: pay once, then the blur comes off. */
+  /** Profile carousel: 2–3 free photos + locked ones, loaded when a profile opens. */
+  useEffect(() => {
+    if (!detailId || guest || galleries[detailId]) return;
+    let cancelled = false;
+    void callApi<{ photos?: ChatPhoto[] }>("photo/gallery", { characterId: detailId }).then((result) => {
+      if (!cancelled && result.ok && result.data.photos) setGalleries((current) => ({ ...current, [detailId]: result.data.photos!.map(normPhoto) }));
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailId, guest]);
+
+  async function openGalleryPhoto(characterId: string, photo: ChatPhoto) {
+    if (!requireTelegram() || photoBusy) return;
+    setPhotoBusy(photo.id);
+    const result = await callApi<{ photo?: ChatPhoto; coins?: number }>("photo/open", { photoId: photo.id });
+    setPhotoBusy(null);
+    if (typeof result.data.coins === "number") applyCoins(result.data.coins);
+    if (result.ok && result.data.photo) {
+      const opened = normPhoto(result.data.photo);
+      setGalleries((current) => ({ ...current, [characterId]: (current[characterId] ?? []).map((item) => (item.id === opened.id ? opened : item)) }));
+      return setViewer(opened);
+    }
+    if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
+    toast(result.data.error || "Не удалось открыть фото");
+  }
+
   async function openPhoto(characterId: string, messageId: string, photo: ChatPhoto) {
     if (!requireTelegram() || photoBusy) return;
     setPhotoBusy(photo.id);
@@ -936,8 +963,8 @@ export default function Home() {
       {detail && (
         <CharacterSheet
           character={detail}
-          unlocked={app.photoUnlocks[detail.id] ?? []}
-          coins={app.coins}
+          gallery={galleries[detail.id] ?? []}
+          busyPhoto={photoBusy}
           config={draftConfig}
           paired={app.pairs.includes(detail.id)}
           favorite={favorites.has(detail.id)}
@@ -953,7 +980,8 @@ export default function Home() {
             webApp?.openTelegramLink?.(`https://t.me/${botUsername.current}?start=story_${detail.id}__${story.id}`);
             webApp?.close?.();
           }}
-          onUnlock={(index) => unlockPhoto(detail.id, index)}
+          onOpenLocked={(photo) => openGalleryPhoto(detail.id, photo)}
+          onView={(photo) => setViewer(photo)}
         />
       )}
       {active && (
@@ -1615,16 +1643,48 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
 }
 
 
-function CharacterSheet({ character, unlocked, coins, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onTelegram, onUnlock }: { character: Character; unlocked: number[]; coins: number; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onTelegram: (story: Story) => void; onUnlock: (index: number) => void }) {
+function CharacterSheet({ character, gallery, busyPhoto, config, paired, favorite, onConfig, onFavorite, onClose, onPair, onChat, onStart, onTelegram, onOpenLocked, onView }: { character: Character; gallery: ChatPhoto[]; busyPhoto: string | null; config: PairConfig; paired: boolean; favorite: boolean; onConfig: (value: PairConfig) => void; onFavorite: () => void; onClose: () => void; onPair: () => void; onChat: () => void; onStart: (story: Story) => void; onTelegram: (story: Story) => void; onOpenLocked: (photo: ChatPhoto) => void; onView: (photo: ChatPhoto) => void }) {
   const storyList = getStories(character.id);
   const [peekId, setPeekId] = useState<string | null>(null);
+  const [slide, setSlide] = useState(0);
+  const slides: (ChatPhoto | null)[] = [null, ...gallery]; // null = the welcome cover
+  const index = Math.min(slide, slides.length - 1);
+  const current = slides[index];
+  useEffect(() => { setSlide(0); }, [character.id]);
+  const onHeroTap = (event: React.MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    if (x < 0.3) return setSlide(Math.max(0, index - 1));
+    if (x > 0.7) return setSlide(index + 1 < slides.length ? index + 1 : 0);
+    if (!current) return onView({ id: `cover-${character.id}`, url: character.image, locked: false, caption: character.name });
+    return current.locked ? onOpenLocked(current) : onView(current);
+  };
   return (
     <div className="overlay cs-overlay" role="dialog" aria-modal="true" aria-label={character.name}>
       <button className="dismiss" aria-label="Закрыть" onClick={onClose} />
       <section className="cs">
         <div className="cs-hero">
-          <Photo character={character} sizes="(max-width: 520px) 100vw, 520px" priority alt={character.name} />
+          {current ? (
+            <span className={current.locked ? "photo gallery-shot locked" : "photo gallery-shot"}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={current.url} alt={current.locked ? "Закрытое фото" : `${character.name}, фото`} />
+            </span>
+          ) : (
+            <Photo character={character} sizes="(max-width: 520px) 100vw, 520px" priority alt={character.name} />
+          )}
           <div className="scrim" />
+          <div className="cs-tap" onClick={onHeroTap} role="button" tabIndex={0} aria-label="Листать фото: справа следующее, слева предыдущее, по центру открыть" />
+          {slides.length > 1 && (
+            <div className="cs-segments" aria-hidden="true">
+              {slides.map((_, i) => <span key={i} className={i <= index ? "on" : ""} />)}
+            </div>
+          )}
+          {current?.locked && (
+            <button className="cs-unlock" onClick={() => onOpenLocked(current)} disabled={busyPhoto === current.id}>
+              <AppIcon id="lock" size={16} />
+              <span>{busyPhoto === current.id ? "Открываем…" : <>Открыть · {current.price ?? PHOTO_UNLOCK_COST} <CoinIcon size={13} /></>}</span>
+            </button>
+          )}
           <button className="icon-btn glass cs-close" aria-label="Закрыть" onClick={onClose}><AppIcon id="close" size={20} /></button>
           <button className={favorite ? "icon-btn glass cs-fav active" : "icon-btn glass cs-fav"} aria-label={favorite ? "Убрать из избранного" : "В избранное"} aria-pressed={favorite} onClick={onFavorite}>
             <AppIcon id={favorite ? "heartFill" : "heart"} size={20} />
@@ -1642,23 +1702,6 @@ function CharacterSheet({ character, unlocked, coins, config, paired, favorite, 
             <SectionHead title="История" />
             <p>{character.description} {character.scenario}</p>
           </section>
-          {!isCustom(character) && <section className="sec">
-            <SectionHead title="Фото" />
-            <div className="tiles">
-              {(["top", "center", "bottom"] as const).map((pos, index) => unlocked.includes(index) ? (
-                <div key={pos} className="tile"><Photo character={character} sizes="170px" position={pos} alt={`${character.name}, фото`} /></div>
-              ) : (
-                <div key={pos} className="tile locked">
-                  <Photo character={character} sizes="170px" position={pos} />
-                  <button className="lock" aria-label={`Открыть фото за ${PHOTO_UNLOCK_COST} монет`} onClick={() => onUnlock(index)}>
-                    <AppIcon id="lock" size={18} />
-                    <span className="num">{PHOTO_UNLOCK_COST} <CoinIcon size={13} /></span>
-                  </button>
-                </div>
-              ))}
-            </div>
-            {coins < PHOTO_UNLOCK_COST && unlocked.length < 3 && <p className="note">Фото открываются за монеты — пополнить можно в магазине</p>}
-          </section>}
           <section className="sec">
             <SectionHead title="Истории" />
             {storyList.map((item) => {

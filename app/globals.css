@@ -2989,3 +2989,112 @@ button.limit small {
   font-weight: 600;
   cursor: pointer;
 }
+
+/* ---------- Viewer: pinch / double-tap zoom ---------- */
+.viewer-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.viewer-stage img {
+  max-width: 100%;
+  max-height: 100dvh;
+  object-fit: contain;
+  user-select: none;
+  transition: transform 120ms ease-out;
+  will-change: transform;
+}
+
+.viewer-hint {
+  position: absolute;
+  bottom: calc(var(--app-safe-bottom, 0px) + var(--s5));
+  left: 0;
+  right: 0;
+  margin: 0;
+  text-align: center;
+  color: var(--muted-on-photo);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+/* ---------- Profile hero: story-style photo carousel ---------- */
+.cs-hero .gallery-shot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 25%;
+}
+
+.cs-tap {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cs-hero .cs-close,
+.cs-hero .cs-fav {
+  z-index: 3;
+}
+
+.cs-segments {
+  position: absolute;
+  top: calc(var(--top-pad) + 2px);
+  left: var(--s4);
+  right: var(--s4);
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.cs-segments span {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 200ms ease;
+}
+
+.cs-segments span.on {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.cs-unlock {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 12px 18px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: rgba(12, 12, 14, 0.72);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.cs-unlock span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cs-hero .cs-close,
+.cs-hero .cs-fav {
+  top: calc(var(--top-pad) + 14px);
+}
