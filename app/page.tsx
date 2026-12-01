@@ -8,10 +8,12 @@ import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characters } from "
 import { COINS_TO_ENERGY, ENERGY_PER_MESSAGE, PHOTO_UNLOCK_COST, ShopCategory, responseStyles, shopCategories } from "./product-data";
 import { callApi, mediaUrl, normPhoto } from "./lib/api";
 import { CustomCharacter, CustomEntry, getCharacter, getHook, getStories, isCustomId, registerCustom } from "./lib/registry";
-import type { AppState, ChatMap, ChatPhoto, ChatRecord, Economy, Me, Message, PairConfig, PairMap, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
+import type { AppState, ChatMap, ChatPhoto, ChatRecord, Economy, Me, Message, PairConfig, PairMap, ReplyQuote, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
+import { excerpt, parseThoughts, readMs, spokenText, splitParts, typingMs } from "./lib/chat";
 import { Avatar, Balances, Photo, Pic, SectionHead } from "./components/common";
 import { Creator } from "./components/Creator";
 import { PhotoBubble, PhotoViewer } from "./components/ChatPhoto";
+import { MessageMenu, type MenuTarget } from "./components/MessageMenu";
 import { ShopSheet, type ShopTab } from "./components/ShopSheet";
 import { TasksSheet, availableCount, copyReferral, rewardText, type HomeStatus } from "./components/TasksSheet";
 
@@ -69,6 +71,37 @@ function renderMessage(text: string) {
   );
 }
 
+/** Her text with ((inner thoughts)) as a separate muted block; raw parentheses never show. */
+function MessageText({ text }: { text: string }) {
+  return <>{parseThoughts(text).map((block, index) => block.kind === "thought"
+    ? <span key={index} className="thought"><span className="thought-label">думает</span>{block.text}</span>
+    : <span key={index}>{renderMessage(block.text)}</span>)}</>;
+}
+
+/** Message bubble: long-press (touch, ~400 ms) or right-click opens the actions sheet. */
+function Bubble({ className, onMenu, children }: { className: string; onMenu: () => void; children: React.ReactNode }) {
+  const timer = useRef(0);
+  const origin = useRef({ x: 0, y: 0 });
+  const clear = () => window.clearTimeout(timer.current);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (
+    <div
+      className={className}
+      onPointerDown={(event) => {
+        if (event.pointerType === "mouse") return;
+        origin.current = { x: event.clientX, y: event.clientY };
+        clear();
+        timer.current = window.setTimeout(onMenu, 400);
+      }}
+      onPointerMove={(event) => { if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > 10) clear(); }}
+      onPointerUp={clear}
+      onPointerCancel={clear}
+      onPointerLeave={clear}
+      onContextMenu={(event) => { event.preventDefault(); clear(); onMenu(); }}
+    >{children}</div>
+  );
+}
+
 export default function Home() {
   const [section, setSection] = useState<Section>("feed");
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -89,11 +122,18 @@ export default function Home() {
   const [draftConfig, setDraftConfig] = useState<PairConfig>(defaultConfig);
   const [message, setMessage] = useState("");
   const [typing, setTyping] = useState(false);
+  /** Request in flight (read pause + waiting for the model): the input is locked. */
+  const [busy, setBusy] = useState(false);
+  /** Her reply being revealed part by part. */
+  const [reveal, setReveal] = useState<{ characterId: string; id: string; shown: number } | null>(null);
+  const [replyTo, setReplyTo] = useState<ReplyQuote | null>(null);
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const turn = useRef<{ token: number; photo: { characterId: string; storyId?: string; msg: Message } | null }>({ token: 0, photo: null });
   const [photoBusy, setPhotoBusy] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ChatPhoto | null>(null);
   const [shopFilter, setShopFilter] = useState<Set<ShopCategory>>(new Set(shopCategories.map((item) => item.id)));
   const [shopTab, setShopTab] = useState<ShopTab>("packs");
-  const botUsername = useRef("TvoyaAIbot");
+  const botUsername = useRef("VelvetRusBot");
   const [selectedPack, setSelectedPack] = useState("pack_romance");
   const [paying, setPaying] = useState(false);
   const [energyOut, setEnergyOut] = useState(false);
@@ -215,7 +255,7 @@ export default function Home() {
     if (!hydrated || guest || !app.regenAt || now < app.regenAt || app.energy >= app.regenCap) return;
     void refreshMe();
   }, [now, app.regenAt, app.energy, app.regenCap, hydrated, guest, refreshMe]);
-  useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }); }, [activeChat?.messages.length, typing]);
+  useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }); }, [activeChat?.messages.length, typing, reveal?.shown]);
   useEffect(() => { document.body.style.overflow = detailId || activeId || filterOpen || energyOut || sheet || creatorOpen || viewer ? "hidden" : ""; return () => { document.body.style.overflow = ""; }; }, [detailId, activeId, filterOpen, energyOut, sheet, creatorOpen, viewer]);
 
   const filtered = useMemo(() => [...customChars, ...characters].filter((character) => {
@@ -277,41 +317,171 @@ export default function Home() {
     setChats((current) => ({ ...current, [character.id]: { characterId: character.id, storyId: story?.id, updatedAt: Date.now(), messages: [...(current[character.id]?.messages || []), opener, ...extra] } }));
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!active || !message.trim() || typing) return;
-    if (!requireTelegram()) return;
-    if (lowEnergy) { setEnergyOut(true); return; }
-    const text = message.trim();
-    const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now() };
-    const messages = [...(activeChat?.messages || []), mine];
-    setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, messages, updatedAt: Date.now() } }));
-    setMessage(""); setTyping(true);
-    const wait = new Promise((resolve) => window.setTimeout(resolve, 900 + Math.random() * 900));
-    const config = app.configs[active.id] || defaultConfig();
-    const result = await callApi<{ reply?: string; photo?: ChatPhoto | null } & Partial<Economy>>("chat", {
-      characterId: active.id, modelId: config.model, tone: config.tone, style: config.style,
-      storyId: storyOf(active, config)?.id, scenario: active.scenario,
-      messages: messages.filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
+  /** Show whatever is still queued right away (new message from the user, leaving the chat, rewind). */
+  function flushReveal() {
+    turn.current.token += 1;
+    const pending = turn.current.photo;
+    turn.current.photo = null;
+    setReveal(null); setTyping(false);
+    if (pending) pushMessages(pending.characterId, pending.storyId, pending.msg);
+  }
+
+  /** One model turn: read pause → typing bubble (the API call runs meanwhile) → parts revealed one by one. */
+  async function ask(character: Character, history: Message[], extra: { reply?: ReplyQuote | null; reactions?: { emoji: string; text_excerpt: string }[]; regenerate?: boolean; undo: () => void }) {
+    flushReveal();
+    const token = turn.current.token;
+    const last = history[history.length - 1];
+    setBusy(true);
+    const config = app.configs[character.id] || defaultConfig();
+    const story = storyOf(character, config);
+    const call = callApi<{ reply?: string; photo?: ChatPhoto | null; user_message_id?: number; assistant_message_id?: number } & Partial<Economy>>("chat", {
+      characterId: character.id, modelId: config.model, tone: config.tone, style: config.style,
+      storyId: story?.id, scenario: character.scenario,
+      messages: history.filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
+      ...(extra.reply ? { reply_to: { role: extra.reply.role, text_excerpt: excerpt(extra.reply.text) } } : {}),
+      ...(extra.reactions?.length ? { reactions: extra.reactions } : {}),
+      ...(extra.regenerate ? { regenerate: true } : {}),
     });
-    if (result.ok && result.data.reply) {
-      await wait;
-      const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now() };
-      const extra = result.data.photo ? [photoMessage(result.data.photo)] : [];
-      setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, updatedAt: Date.now(), messages: [...(current[active.id]?.messages || messages), answer, ...extra] } }));
-      applyEconomy(result.data);
-      setApp((current) => ({ ...current, messagesTotal: current.messagesTotal + 1 }));
-      if (typeof result.data.energy === "number" && result.data.energy < ENERGY_PER_MESSAGE) setEnergyOut(true);
-    } else {
-      // Nothing was charged: take the message back so the user can retry.
-      setChats((current) => ({ ...current, [active.id]: { ...(current[active.id] || { characterId: active.id }), updatedAt: Date.now(), messages: (current[active.id]?.messages || []).filter((item) => item.id !== mine.id) } }));
-      setMessage(text);
+    await new Promise((resolve) => window.setTimeout(resolve, readMs()));
+    setTyping(true);
+    const started = Date.now();
+    const result = await call;
+    if (!(result.ok && result.data.reply)) {
+      // Nothing was charged: put everything back so the user can retry.
+      setTyping(false); setBusy(false);
+      extra.undo();
       const code = result.data.code;
       if (code === "energy") { applyEconomy(result.data); setEnergyOut(true); }
       else if (code === "adult_required") setAdultOpen(true);
       else toast(result.data.error || "Не удалось получить ответ");
+      return;
     }
-    setTyping(false);
+    const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now(), serverId: result.data.assistant_message_id };
+    const parts = splitParts(answer.content, story?.mode);
+    turn.current.photo = result.data.photo ? { characterId: character.id, storyId: story?.id, msg: photoMessage(result.data.photo) } : null;
+    setChats((current) => {
+      const chat = current[character.id];
+      const base = (chat?.messages || history).map((item) =>
+        item.id === last.id ? { ...item, serverId: result.data.user_message_id ?? item.serverId }
+          : item.role === "assistant" && item.reactions?.length ? { ...item, reactionsSent: item.reactions } : item);
+      return { ...current, [character.id]: { characterId: character.id, storyId: chat?.storyId, updatedAt: Date.now(), messages: [...base, answer] } };
+    });
+    setReveal({ characterId: character.id, id: answer.id, shown: 0 });
+    applyEconomy(result.data);
+    setApp((current) => ({ ...current, messagesTotal: current.messagesTotal + 1 }));
+    if (typeof result.data.energy === "number" && result.data.energy < ENERGY_PER_MESSAGE) setEnergyOut(true);
+    setBusy(false);
+    for (let index = 0; index < parts.length; index += 1) {
+      const wait = typingMs(parts[index]) - (index === 0 ? Date.now() - started : 0);
+      if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
+      if (turn.current.token !== token) return; // flushed meanwhile
+      setReveal({ characterId: character.id, id: answer.id, shown: index + 1 });
+      setTyping(index < parts.length - 1);
+    }
+    flushReveal();
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!active || !message.trim() || busy) return;
+    if (!requireTelegram()) return;
+    if (lowEnergy) { setEnergyOut(true); return; }
+    flushReveal();
+    const text = message.trim();
+    const reply = replyTo;
+    const mine: Message = { id: uid(), role: "user", content: text, createdAt: Date.now(), ...(reply ? { replyTo: reply } : {}) };
+    const previous = activeChat?.messages || [];
+    // Reactions placed since the last send go to the model as a hint.
+    const reactions = previous.flatMap((item) => item.role === "assistant" ? (item.reactions || []).filter((emoji) => !(item.reactionsSent || []).includes(emoji)).map((emoji) => ({ emoji, text_excerpt: excerpt(spokenText(item.content)) })) : []).slice(-5);
+    const history = [...previous, mine];
+    setChats((current) => ({ ...current, [active.id]: { characterId: active.id, storyId: current[active.id]?.storyId, messages: [...(current[active.id]?.messages || previous), mine], updatedAt: Date.now() } }));
+    setMessage(""); setReplyTo(null);
+    await ask(active, history, {
+      reply, reactions,
+      undo: () => {
+        setChats((current) => ({ ...current, [active.id]: { ...(current[active.id] || { characterId: active.id }), updatedAt: Date.now(), messages: (current[active.id]?.messages || []).filter((item) => item.id !== mine.id) } }));
+        setMessage(text); setReplyTo(reply);
+      },
+    });
+  }
+
+  /** «Другой ответ»: drop her last reply and ask again for the same user message (costs energy like a normal send). */
+  async function regenerate() {
+    if (!active || !activeChat || busy || !requireTelegram()) return;
+    if (lowEnergy) { setEnergyOut(true); return; }
+    const all = activeChat.messages;
+    let at = -1;
+    for (let index = all.length - 1; index >= 0; index -= 1) if (all[index].role === "user") { at = index; break; }
+    if (at < 0 || at === all.length - 1) return;
+    const history = all.slice(0, at + 1);
+    const removed = all.slice(at + 1);
+    flushReveal();
+    const owner = active.id;
+    setChats((current) => ({ ...current, [owner]: { ...(current[owner] || { characterId: owner }), updatedAt: Date.now(), messages: history } }));
+    await ask(active, history, {
+      regenerate: true, reply: history[history.length - 1].replyTo,
+      undo: () => setChats((current) => ({ ...current, [owner]: { ...(current[owner] || { characterId: owner }), messages: [...(current[owner]?.messages || history), ...removed] } })),
+    });
+  }
+
+  /** «Вернуться сюда»: forget everything after her message, locally and on the server (free). */
+  async function rewind(messageId: string) {
+    if (!active || !activeChat || busy) return;
+    const all = activeChat.messages;
+    const at = all.findIndex((item) => item.id === messageId);
+    if (at < 0) return;
+    flushReveal();
+    let serverId: number | undefined;
+    for (let index = at; index >= 0 && serverId === undefined; index -= 1) serverId = all[index].serverId;
+    // Chats from before server ids existed: only touch the server when no earlier user turn could be lost.
+    const legacy = serverId === undefined && all.slice(0, at + 1).some((item) => item.role === "user");
+    if (!guest && !legacy) {
+      const result = await callApi("chat/rewind", { characterId: active.id, messageId: serverId ?? 0 });
+      if (!result.ok) { toast("Не удалось вернуться. Попробуйте ещё раз"); return; }
+    }
+    const owner = active.id;
+    setChats((current) => {
+      const chat = current[owner];
+      return chat ? { ...current, [owner]: { ...chat, updatedAt: Date.now(), messages: chat.messages.slice(0, chat.messages.findIndex((item) => item.id === messageId) + 1) } } : current;
+    });
+    setReplyTo(null);
+    toast("Вернулись к этому сообщению");
+  }
+
+  function react(messageId: string, emoji: string) {
+    if (!active) return;
+    window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+    const owner = active.id;
+    setChats((current) => {
+      const chat = current[owner];
+      if (!chat) return current;
+      return { ...current, [owner]: { ...chat, messages: chat.messages.map((item) => {
+        if (item.id !== messageId) return item;
+        const has = (item.reactions || []).includes(emoji);
+        return { ...item, reactions: has ? (item.reactions || []).filter((value) => value !== emoji) : [...(item.reactions || []), emoji], reactionsSent: (item.reactionsSent || []).filter((value) => value !== emoji) };
+      }) } };
+    });
+    setMenu((current) => current && current.messageId === messageId ? { ...current, reactions: current.reactions.includes(emoji) ? current.reactions.filter((value) => value !== emoji) : [...current.reactions, emoji] } : current);
+  }
+
+  function openMenu(item: Message, part: string) {
+    const texts = spokenText(part);
+    window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("light");
+    const msgs = activeChat?.messages || [];
+    const lastText = [...msgs].reverse().find((entry) => !entry.photo);
+    setMenu({ messageId: item.id, text: texts || part, mine: item.role === "user", reactions: item.reactions || [], last: !busy && lastText?.id === item.id && item.role === "assistant" && msgs.some((entry) => entry.role === "user") });
+  }
+
+  async function copyText(text: string) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const area = document.createElement("textarea");
+      area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+      document.body.appendChild(area); area.select();
+      try { document.execCommand("copy"); } catch { /* clipboard unavailable */ }
+      area.remove();
+    }
+    toast("Скопировано");
   }
 
   /** Locked photo bubble: pay once, then the blur comes off. */
@@ -498,7 +668,7 @@ export default function Home() {
     <main className="app">
       <header className="topbar">
         <div className="topbar-in">
-          <span className="wordmark">Твоя</span>
+          <span className="wordmark">velvet<i aria-hidden="true">.</i></span>
           <div className="topbar-end">
             <button className="icon-btn gift-btn" onClick={() => setSheet("tasks")} aria-label={available ? `Задания и подарки: доступно ${available}` : "Задания и подарки"}>
               <AppIcon id="gift" size={20} />
@@ -607,19 +777,35 @@ export default function Home() {
           story={getStories(active.id).find((item) => item.id === activeChat?.storyId) ?? storyOf(active, app.configs[active.id])}
           chat={activeChat}
           typing={typing}
+          busy={busy}
+          reveal={reveal && reveal.characterId === active.id ? reveal : null}
+          replyTo={replyTo}
+          onCancelReply={() => setReplyTo(null)}
+          onMenu={openMenu}
           message={message}
           energy={app.energy}
           photosEnabled={app.photosEnabled}
           photoBusy={photoBusy}
           onMessage={setMessage}
           onSubmit={submit}
-          onClose={() => setActiveId(null)}
+          onClose={() => { flushReveal(); setMenu(null); setReplyTo(null); setActiveId(null); }}
           onProfile={() => openDetail(active)}
           onEnergy={() => (lowEnergy ? setEnergyOut(true) : goShop("packs"))}
           onOpenPhoto={(messageId, photo) => openPhoto(active.id, messageId, photo)}
           onRequestPhoto={() => requestPhoto(active)}
           onViewPhoto={setViewer}
           listRef={listRef}
+        />
+      )}
+      {active && menu && (
+        <MessageMenu
+          target={menu}
+          onClose={() => setMenu(null)}
+          onReact={(emoji) => react(menu.messageId, emoji)}
+          onReply={() => { setReplyTo({ role: menu.mine ? "user" : "assistant", text: menu.text }); setMenu(null); document.querySelector<HTMLInputElement>(".composer input")?.focus(); }}
+          onCopy={() => { void copyText(menu.text); setMenu(null); }}
+          onRewind={() => { const id = menu.messageId; setMenu(null); void rewind(id); }}
+          onRegenerate={() => { setMenu(null); void regenerate(); }}
         />
       )}
       {creatorOpen && (
@@ -1074,8 +1260,8 @@ function ProfileScreen({ user, app, available, mine, onToggle, onShop, onTasks, 
   );
 }
 
-function ChatView({ character, story, chat, typing, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
-  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
+function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCancelReply, onMenu, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
+  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; busy: boolean; reveal: { id: string; shown: number } | null; replyTo: ReplyQuote | null; onCancelReply: () => void; onMenu: (item: Message, part: string) => void; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
   onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void;
   onOpenPhoto: (messageId: string, photo: ChatPhoto) => void; onRequestPhoto: () => void; onViewPhoto: (photo: ChatPhoto) => void; listRef: React.RefObject<HTMLDivElement | null>;
 }) {
@@ -1107,13 +1293,27 @@ function ChatView({ character, story, chat, typing, message, energy, photosEnabl
             return [<PhotoBubble key={item.id} photo={photo} busy={photoBusy === photo.id} onOpen={() => onOpenPhoto(item.id, photo)} onView={() => onViewPhoto(photo)} />];
           }
           const mine = item.role === "user";
-          // Chat mode: every line of her reply is its own bubble, like several texts in a row.
-          const parts = !mine && story?.mode === "chat" ? item.content.split("\n").filter((line) => line.trim()) : [item.content];
-          return (parts.length ? parts : [item.content]).map((part, index) => (
-            <div key={`${item.id}-${index}`} className={`message ${mine ? "mine" : "theirs"}`}>{renderMessage(part)}</div>
-          ));
+          const quote = item.replyTo && (
+            <span className="quote"><b>{item.replyTo.role === "assistant" ? character.name : "Вы"}</b><span>{item.replyTo.text}</span></span>
+          );
+          const reacts = item.reactions?.length ? (
+            <div key={`${item.id}-reacts`} className={`reacts ${mine ? "mine" : "theirs"}`}>
+              {item.reactions.map((emoji) => <span key={emoji} className="react-pill">{emoji}</span>)}
+            </div>
+          ) : null;
+          if (mine) {
+            return [<Bubble key={item.id} className="message mine" onMenu={() => onMenu(item, item.content)}>{quote}{renderMessage(item.content)}</Bubble>, ...(reacts ? [reacts] : [])];
+          }
+          // Her reply arrives in parts: chat mode = a bubble per line, roleplay = paragraphs of one bubble. Parts not yet revealed stay hidden.
+          const all = splitParts(item.content, story?.mode);
+          const shown = reveal?.id === item.id ? reveal.shown : all.length;
+          const parts = all.slice(0, shown);
+          const bubbles = story?.mode === "chat"
+            ? parts.map((part, index) => <Bubble key={`${item.id}-${index}`} className="message theirs" onMenu={() => onMenu(item, part)}>{index === 0 && quote}<MessageText text={part} /></Bubble>)
+            : parts.length ? [<Bubble key={item.id} className="message theirs" onMenu={() => onMenu(item, parts.join("\n\n"))}>{quote}<MessageText text={parts.join("\n\n")} /></Bubble>] : [];
+          return [...bubbles, ...(reacts && bubbles.length ? [reacts] : [])];
         })}
-        {typing && <div className="message theirs typing" aria-label="печатает"><i /><i /><i /></div>}
+        {typing && <div className="message theirs typing" role="status" aria-label={`${character.name} печатает`}><span className="typing-label">{character.name} печатает</span><i /><i /><i /></div>}
         {photoBusy === "request" && <div className="message theirs typing" aria-label="готовит фото"><i /><i /><i /></div>}
         {canSend <= 5 && canSend > 0 && <p className="limit">Энергии хватит на {canSend} сообщ.</p>}
         {canSend === 0 && (
@@ -1124,6 +1324,12 @@ function ChatView({ character, story, chat, typing, message, energy, photosEnabl
         )}
       </div>
       <form className="composer" onSubmit={onSubmit}>
+        {replyTo && (
+          <div className="reply-bar">
+            <span className="reply-text"><b>{replyTo.role === "assistant" ? character.name : "Вы"}</b><span>{excerpt(replyTo.text, 120)}</span></span>
+            <button type="button" className="icon-btn ghost" aria-label="Отменить ответ" onClick={onCancelReply}><AppIcon id="close" size={18} /></button>
+          </div>
+        )}
         {camOpen && photosEnabled && (
           <div className="cam-pop">
             <button type="button" className="btn secondary" disabled={photoBusy !== null} onClick={() => { setCamOpen(false); onRequestPhoto(); }}>
@@ -1134,8 +1340,8 @@ function ChatView({ character, story, chat, typing, message, energy, photosEnabl
         {photosEnabled && (
           <button type="button" className="cam" aria-label="Фото сейчас" aria-expanded={camOpen} onClick={() => setCamOpen(!camOpen)}><AppIcon id="image" size={20} /></button>
         )}
-        <input aria-label="Сообщение" value={message} disabled={typing} onFocus={() => setCamOpen(false)} onChange={(event) => onMessage(event.target.value)} placeholder={typing ? `${character.name} печатает…` : "Сообщение"} />
-        <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || typing}><AppIcon id="send" size={20} /></button>
+        <input aria-label="Сообщение" value={message} disabled={busy} onFocus={() => setCamOpen(false)} onChange={(event) => onMessage(event.target.value)} placeholder={busy ? `${character.name} печатает…` : "Сообщение"} />
+        <button type="submit" className="send" aria-label="Отправить" disabled={!message.trim() || busy}><AppIcon id="send" size={20} /></button>
       </form>
     </section>
   );

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Твоя — Mini App. Дизайн-система v2 (см. DESIGN.md).
+   Velvet — Mini App. Дизайн-система v2 (см. DESIGN.md).
    Порядок: tokens, base, shell, controls, rows, cards, feed, screens, overlays, chat, motion.
    ========================================================================== */
 
@@ -207,10 +207,14 @@ img {
 }
 
 .wordmark {
-  font-size: 20px;
+  font-size: 21px;
   line-height: 24px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.035em;
+}
+.wordmark i {
+  font-style: normal;
+  color: var(--rose);
 }
 
 .topbar-end {
@@ -1511,6 +1515,208 @@ span.chip {
   border-bottom-right-radius: 6px;
 }
 
+.msgs .message {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.quote {
+  display: block;
+  margin-bottom: var(--s1);
+  padding: var(--s1) var(--s2);
+  border-left: 2px solid var(--faint);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: var(--fs-sec);
+  line-height: var(--lh-sec);
+}
+
+.message.mine .quote {
+  border-left-color: rgba(17, 17, 17, 0.4);
+  background: rgba(17, 17, 17, 0.08);
+}
+
+.quote b {
+  display: block;
+  font-weight: 600;
+}
+
+.quote span {
+  display: -webkit-box;
+  overflow: hidden;
+  opacity: 0.75;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.thought {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-sec);
+  font-style: italic;
+  line-height: var(--lh-sec);
+}
+
+.thought:not(:first-child) {
+  margin-top: var(--s2);
+}
+
+.thought:not(:last-child) {
+  margin-bottom: var(--s2);
+}
+
+.thought-label {
+  margin-right: var(--s1);
+  color: var(--faint);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.reacts {
+  display: flex;
+  gap: var(--s1);
+  margin-top: calc(var(--s1) * -1);
+}
+
+.reacts.theirs {
+  align-self: flex-start;
+  padding-left: var(--s2);
+}
+
+.reacts.mine {
+  align-self: flex-end;
+  padding-right: var(--s2);
+}
+
+.react-pill {
+  min-width: 28px;
+  height: 22px;
+  padding: 0 var(--s2);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+  background: var(--surface-3);
+  border-radius: var(--r-pill);
+}
+
+.reply-bar {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) 0 var(--s1) var(--s3);
+  border-left: 2px solid var(--rose);
+}
+
+.reply-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: var(--fs-sec);
+  line-height: var(--lh-sec);
+}
+
+.reply-text b {
+  font-weight: 600;
+}
+
+.reply-text span {
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Message actions ---------- */
+.mm {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+  animation: fade-in 150ms ease-out;
+}
+
+.mm-sheet {
+  width: min(100%, var(--column));
+  padding: var(--s3) var(--s4) calc(var(--app-safe-bottom) + var(--s4));
+  background: var(--surface);
+  border-radius: var(--r-card) var(--r-card) 0 0;
+  box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.5);
+  animation: sheet-up 260ms var(--ease-out);
+}
+
+.mm-react {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s1);
+  padding-bottom: var(--s2);
+}
+
+.mm-react button {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  line-height: 1;
+  background: var(--surface-2);
+  border-radius: 50%;
+  transition: transform 140ms ease-out;
+}
+
+.mm-react button.on {
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1.5px var(--rose);
+}
+
+.mm-react button:active {
+  transform: scale(0.97);
+}
+
+.mm-row {
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  text-align: left;
+}
+
+.mm-title {
+  margin: 0 0 var(--s1);
+  font-size: var(--fs-h2);
+  line-height: var(--lh-h2);
+  font-weight: 600;
+}
+
+.mm-text {
+  margin: 0 0 var(--s4);
+  color: var(--muted);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.mm-btns {
+  display: flex;
+  gap: var(--s2);
+}
+
+.mm-btns .btn {
+  flex: 1;
+}
+
 .message em {
   color: var(--muted);
   font-style: italic;
@@ -1523,8 +1729,16 @@ span.chip {
 
 .typing {
   display: flex;
+  align-items: center;
   gap: var(--s1);
   padding: var(--s3) var(--s4);
+}
+
+.typing-label {
+  margin-right: var(--s1);
+  color: var(--muted);
+  font-size: var(--fs-sec);
+  line-height: var(--lh-sec);
 }
 
 .typing i {
@@ -1700,6 +1914,16 @@ button.limit small {
   *::before,
   *::after {
     scroll-behavior: auto !important;
+  }
+
+  .typing i {
+    animation: none;
+    opacity: 0.6;
+  }
+
+  .mm,
+  .mm-sheet {
+    animation: none;
   }
 
   .btn,
@@ -1946,7 +2170,12 @@ button.limit small {
 
 .composer {
   position: relative;
+  flex-wrap: wrap;
   align-items: center;
+}
+
+.composer input {
+  flex: 1 1 0;
 }
 
 .composer .cam {

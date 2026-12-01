@@ -1,7 +1,15 @@
 import type { Currency, ModelId, RelationshipTone, ResponseStyleId } from "../product-data";
 
 export type ChatPhoto = { id: string; url: string; locked: boolean; price?: number; caption?: string };
-export type Message = { id: string; role: "user" | "assistant"; content: string; createdAt: number; photo?: ChatPhoto };
+export type ReplyQuote = { role: "user" | "assistant"; text: string };
+export type Message = {
+  id: string; role: "user" | "assistant"; content: string; createdAt: number; photo?: ChatPhoto;
+  /** Row id on the server (chat_messages.id); absent for openers and photos. Rewind targets it. */
+  serverId?: number;
+  /** Emoji the user put on this message; reactionsSent are the ones already reported to the model. */
+  reactions?: string[]; reactionsSent?: string[];
+  replyTo?: ReplyQuote;
+};
 export type ChatRecord = { characterId: string; messages: Message[]; updatedAt: number; storyId?: string };
 export type ChatMap = Record<string, ChatRecord>;
 export type PairConfig = { scenario: number; storyId?: string; tone: RelationshipTone; model: ModelId; style: ResponseStyleId };

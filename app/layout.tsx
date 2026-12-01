@@ -4,10 +4,10 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://tvoyasuchka.vercel.app"),
-  title: "Твоя — AI-собеседницы",
+  title: "Velvet — героини, которые пишут первыми",
   description: "AI-собеседницы в Telegram: персонажи, память отношений и понятная оплата.",
   openGraph: {
-    title: "Твоя — AI-собеседницы",
+    title: "Velvet — героини, которые пишут первыми",
     description: "Знакомься и общайся с AI-собеседницами в Telegram.",
     images: [{ url: "/og.png", width: 1672, height: 943, alt: "TvoyaAIbot" }],
   },
