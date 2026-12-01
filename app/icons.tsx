@@ -43,6 +43,7 @@ export const HeartFillIcon = make(<path d={heartPath} />, "currentColor");
 export const CloseIcon = make(<path d="M6 6l12 12M18 6 6 18" />);
 export const BackIcon = make(<path d="M15 5l-7 7 7 7" />);
 export const ChevronRightIcon = make(<path d="M9 5l7 7-7 7" />);
+export const ChevronDownIcon = make(<path d="M5 9l7 7 7-7" />);
 export const SendIcon = make(<path d="M12 19V5M5 12l7-7 7 7" />);
 export const LockIcon = make(<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3" />);
 export const CheckIcon = make(<path d="M5 12.5l4.5 4.5L19 7.5" />);
@@ -142,6 +143,7 @@ export const Icon = {
   close: CloseIcon,
   back: BackIcon,
   chevronRight: ChevronRightIcon,
+  chevronDown: ChevronDownIcon,
   send: SendIcon,
   lock: LockIcon,
   check: CheckIcon,

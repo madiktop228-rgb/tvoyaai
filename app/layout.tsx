@@ -25,7 +25,7 @@ export default function RootLayout({
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
           rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,500;1,7..72,500&subset=cyrillic&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&subset=cyrillic&display=swap"
         />
       </head>
       <body>
