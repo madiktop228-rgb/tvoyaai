@@ -211,6 +211,8 @@ export default function Home() {
   const [now, setNow] = useState(0);
   const [notice, setNotice] = useState("");
   const [hydrated, setHydrated] = useState(false);
+  /** «Открыть чат» on her pinned card in the bot opens the Mini App at ?chat=<id>&story=<id>: go straight into that chat. */
+  const [pendingChat, setPendingChat] = useState<{ id: string; story?: string } | null>(null);
   const [user, setUser] = useState<TelegramUser>({ first_name: "Гость" });
   const [guest, setGuest] = useState(false);
   const [adultOpen, setAdultOpen] = useState(false);
@@ -288,6 +290,9 @@ export default function Home() {
       // Bot buttons open «?tab=shop» / «?tab=exchange» (or startapp=shop) straight on the shop sheet.
       try {
         const wanted = new URLSearchParams(window.location.search).get("tab") || webApp?.initDataUnsafe?.start_param;
+        const params = new URLSearchParams(window.location.search);
+        const chatId = params.get("chat");
+        if (chatId) setPendingChat({ id: chatId, story: params.get("story") || undefined });
         if (wanted === "shop" || wanted === "exchange") { setShopTab(wanted === "exchange" ? "exchange" : "packs"); setSheet("shop"); }
         else if (wanted === "tasks") setSheet("tasks");
       } catch { /* malformed URL */ }
@@ -353,6 +358,17 @@ export default function Home() {
   const genderChips = useMemo(() => GENDER_CHIPS.filter((chip) => [...customChars, ...characters].some((character) => chip.values.includes(String(character.gender)))), [customChars]);
 
   const chatList = useMemo(() => Object.values(chats).filter((chat) => chat.messages.length).sort((a, b) => b.updatedAt - a.updatedAt), [chats]);
+  useEffect(() => {
+    if (!pendingChat || !hydrated || guest) return;
+    const character = getCharacter(pendingChat.id);
+    if (!character) return; // a user-created heroine appears once loadCustom() finishes; this effect re-runs then
+    setPendingChat(null);
+    const stories = getStories(character.id);
+    const story = stories.find((item) => item.id === pendingChat.story);
+    void enterChat(character, { ...(app.configs[character.id] || defaultConfig()), ...(story ? { storyId: story.id, scenario: Math.max(0, stories.indexOf(story)) } : {}) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingChat, hydrated, guest, customChars]);
+
   const openDetail = (character: Character) => { setDetailId(character.id); setDraftConfig(app.configs[character.id] || defaultConfig()); };
   const go = (next: Section) => { setSection(next); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const goShop = (tab: ShopTab = "packs") => { setShopTab(tab); setDetailId(null); setActiveId(null); setEnergyOut(false); setSheet("shop"); };
