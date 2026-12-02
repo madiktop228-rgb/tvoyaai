@@ -12,6 +12,7 @@ export const PHOTO_UNLOCK_COST = 5;
 /** One-time Telegram Stars packs. The server (app/plans.py) is the source of truth for prices and contents. */
 export type Pack = { id: string; name: string; energy: number; coins: number; stars: number; badge?: string };
 export const packs: Pack[] = [
+  { id: "pack_newbie", name: "Новичок", energy: 60, coins: 20, stars: 199, badge: "Старт" },
   { id: "pack_spark", name: "Знакомство", energy: 150, coins: 55, stars: 399 },
   { id: "pack_date", name: "Свидание", energy: 320, coins: 105, stars: 799 },
   { id: "pack_romance", name: "Роман", energy: 600, coins: 200, stars: 1490, badge: "Хит" },
