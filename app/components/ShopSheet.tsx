@@ -55,6 +55,10 @@ function ShopScreen({ energy, coins, tab, selectedPack, onSelectPack, paying, on
             {paying ? "Открываю счёт…" : <>Оплатить {chosen.stars} <StarIcon size={16} /></>}
           </button>
         </div>
+        <p className="note legal-note">
+          Разовая покупка без подписки. Оплачивая, вы принимаете <a href="/terms" target="_blank" rel="noreferrer">Условия</a> и{" "}
+          <a href="/privacy" target="_blank" rel="noreferrer">Политику конфиденциальности</a>.
+        </p>
       </section>
       <section className="sec" ref={exchangeRef}>
         <SectionHead title="Обмен" />

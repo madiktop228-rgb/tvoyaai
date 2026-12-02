@@ -3275,3 +3275,29 @@ button.limit small {
   will-change: transform;
   pointer-events: none;
 }
+
+/* ---------- Legal pages (/privacy, /terms) ---------- */
+.legal {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 20px 64px;
+  color: var(--text);
+  line-height: 1.6;
+}
+.legal-nav { display: flex; align-items: center; justify-content: space-between; margin-bottom: 32px; }
+.legal-links { display: flex; gap: 16px; font-size: 14px; }
+.legal-links a, .legal a { color: var(--rose); text-decoration: none; }
+.legal h1 { font-size: 28px; line-height: 34px; margin: 0 0 12px; }
+.legal-lead { color: var(--muted); margin: 0 0 24px; }
+.legal-toc { margin: 0 0 32px; padding-left: 0; list-style: none; color: var(--muted); font-size: 14px; }
+.legal-toc a { color: var(--muted); }
+.legal h2 { font-size: 18px; line-height: 24px; margin: 32px 0 8px; }
+.legal p { margin: 0 0 10px; font-size: 15px; }
+.legal-table { width: 100%; border-collapse: collapse; margin: 12px 0 16px; font-size: 14px; }
+.legal-table th, .legal-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.legal-table th { color: var(--muted); font-weight: 600; }
+.legal-foot { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 13px; }
+.legal-table .nowrap { white-space: nowrap; }
+
+.legal-note { margin-top: 10px; font-size: 12px; line-height: 16px; }
+.legal-note a { color: var(--muted); text-decoration: underline; }
