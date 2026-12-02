@@ -418,7 +418,12 @@ export default function Home() {
       setTyping(false); setBusy(false);
       const code = result.data.code;
       extra.undo(code);
-      if (code === "energy") { applyEconomy(result.data); setEnergyOut(true); }
+      if (code === "energy") {
+        applyEconomy(result.data);
+        const teaser = (result.data as { teaser?: ChatPhoto | null }).teaser;
+        if (teaser && active) pushMessages(active.id, activeChat?.storyId, photoMessage(teaser));
+        setEnergyOut(true);
+      }
       else if (code === "coins") { toast("Не хватает монет — загляни в пакеты"); goShop("packs"); }
       else if (code === "adult_required") setAdultOpen(true);
       else toast(result.data.error || "Не удалось получить ответ");
@@ -449,13 +454,21 @@ export default function Home() {
     flushReveal();
   }
 
+  /** Out of energy: she «sends» her next photo locked (server throttles to once per 20 min), then the energy sheet. */
+  async function energyOutTeaser() {
+    setEnergyOut(true);
+    if (!active || !activeChat?.storyId) return;
+    const result = await callApi<{ photo?: ChatPhoto | null }>("photo/teaser", { characterId: active.id, storyId: activeChat.storyId });
+    if (result.ok && result.data.photo) pushMessages(active.id, activeChat.storyId, photoMessage(result.data.photo));
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     const photo = attach;
     const text = message.trim();
     if (!active || busy || (!text && !photo)) return;
     if (!requireTelegram()) return;
-    if (lowEnergy) { setEnergyOut(true); return; }
+    if (lowEnergy) { void energyOutTeaser(); return; }
     if (editing) { await saveEdit(text); return; }
     if (photo && app.coins < PHOTO_PRICE) { toast("Не хватает монет — загляни в пакеты"); goShop("packs"); return; }
     flushReveal();
