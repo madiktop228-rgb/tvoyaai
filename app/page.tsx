@@ -14,8 +14,9 @@ import { Avatar, Balances, Photo, Pic, SectionHead } from "./components/common";
 import { Creator } from "./components/Creator";
 import { PhotoBubble, PhotoViewer, PlayGlyph, VideoBubble, VideoViewer } from "./components/ChatPhoto";
 import { MessageMenu, type MenuTarget } from "./components/MessageMenu";
+import { RewardBurst, mergeLines, type Burst, type Celebrate } from "./components/RewardBurst";
 import { ShopSheet, type ShopTab } from "./components/ShopSheet";
-import { TasksSheet, availableCount, copyReferral, rewardText, type HomeStatus } from "./components/TasksSheet";
+import { TasksSheet, availableCount, copyReferral, type HomeStatus } from "./components/TasksSheet";
 
 type Section = "feed" | "pairs" | "profile";
 type Sheet = null | "shop" | "tasks";
@@ -223,6 +224,18 @@ export default function Home() {
   const lowEnergy = app.energy < ENERGY_PER_MESSAGE;
   const available = availableCount({ app, favorites: favorites.size, homeStatus, localDone });
 
+  const [burst, setBurst] = useState<Burst | null>(null);
+  const balanceRef = useRef({ energy: app.energy, coins: app.coins });
+  balanceRef.current = { energy: app.energy, coins: app.coins }; // value of the last render = balance before this reward lands
+  const burstSeq = useRef(0);
+  /** Reward overlay: `celebrate({ amount, currency, from? })`, or an array for one merged burst. Call right after applyEconomy. */
+  const celebrate = useCallback<Celebrate>((input) => {
+    const list = Array.isArray(input) ? input : [input];
+    const lines = mergeLines(list);
+    if (!lines.length) return;
+    const from = list.find((item) => item.from)?.from ?? null;
+    setBurst((current) => ({ id: ++burstSeq.current, lines: current ? mergeLines([...current.lines, ...lines]) : lines, from, before: current ? current.before : { ...balanceRef.current } }));
+  }, []);
   const applyEconomy = useCallback((economy: Partial<Economy>) => {
     if (typeof economy.energy !== "number" || typeof economy.coins !== "number" || !economy.regen) return;
     const { energy, coins, regen } = economy as Economy;
@@ -848,7 +861,7 @@ export default function Home() {
   }
 
 
-  async function claimDaily() {
+  async function claimDaily(from?: DOMRect) {
     if (!requireTelegram()) return;
     if (app.server?.daily.claimed_today) return toast("Подарок сегодня уже получен");
     const result = await callApi<Partial<Economy> & { reward?: Reward; streak_day?: number }>("daily");
@@ -860,14 +873,14 @@ export default function Home() {
         server: current.server ? { ...current.server, daily: { ...current.server.daily, claimed_today: true, streak_day: streak_day ?? current.server.daily.streak_day } } : current.server,
       }));
       void refreshMe(); // next_claim_at for the countdown
-      toast(`Получено ${rewardText(reward)}`);
+      celebrate({ amount: reward.amount, currency: reward.currency, from });
     } else {
       if (result.data.code === "already_claimed") void refreshMe();
       toast(result.data.error || "Не удалось получить подарок");
     }
   }
 
-  async function claimTask(id: string, override?: number) {
+  async function claimTask(id: string, override?: number, from?: DOMRect) {
     if (app.claimed.includes(id) || !requireTelegram()) return;
     const progress = override ?? (id === "favorite" ? favorites.size : id === "pair" ? app.pairs.length : id === "home_screen" ? (homeStatus === "added" ? 1 : 0) : id === "notifications" ? (localDone.has(id) ? 1 : 0) : id === "channel" ? 1 : app.messagesTotal);
     const result = await callApi<Partial<Economy> & { reward?: Reward; claimed_tasks?: string[] }>("tasks/claim", { taskId: id, progress });
@@ -878,7 +891,7 @@ export default function Home() {
         ...current, claimed: claimed_tasks || [...current.claimed, id],
         server: current.server ? { ...current.server, tasks: current.server.tasks.map((task) => (task.id === id ? { ...task, claimed: true } : task)) } : current.server,
       }));
-      toast(`Получено ${rewardText(reward)}`);
+      celebrate({ amount: reward.amount, currency: reward.currency, from });
     } else {
       if (result.data.code === "already_claimed") void refreshMe();
       toast(result.data.error || "Не удалось получить награду");
@@ -1180,8 +1193,9 @@ export default function Home() {
         />
       )}
       {sheet === "tasks" && (
-        <TasksSheet onEconomy={applyEconomy} app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
+        <TasksSheet onEconomy={applyEconomy} app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onCelebrate={celebrate} onDaily={claimDaily} onClaim={(id, from) => void claimTask(id, undefined, from)} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
       )}
+      {burst && <RewardBurst burst={burst} energy={app.energy} coins={app.coins} onDone={() => setBurst(null)} />}
       {viewer && <PhotoViewer photo={viewer} onClose={() => setViewer(null)} />}
       {videoViewer?.url && <VideoViewer video={videoViewer} onClose={() => setVideoViewer(null)} />}
       {energyOut && active && (

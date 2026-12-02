@@ -7,6 +7,7 @@ import type { Currency } from "../product-data";
 import type { AppState, Economy, Reward, ServerTask, SponsorTask } from "../lib/types";
 import { CurrencyIcon, FullSheet, Pic, SectionHead } from "./common";
 import type { IconId } from "../icons";
+import type { Celebrate } from "./RewardBurst";
 
 export type HomeStatus = "hidden" | "idle" | "added";
 
@@ -70,7 +71,7 @@ function RewardView({ rewards }: { rewards: Reward[] }) {
   return <span className="reward num">{rewards.map((reward) => <span key={reward.currency} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}><CurrencyIcon currency={reward.currency} size={14} />+{reward.amount}</span>)}</span>;
 }
 
-const SPONSOR_REWARD = 10;
+const SPONSOR_REWARD = 3; // coins per subscription
 
 function openSponsorLink(url: string) {
   const webApp = window.Telegram?.WebApp;
@@ -80,11 +81,13 @@ function openSponsorLink(url: string) {
 }
 
 /** Sponsor subscription tasks: hidden when there are none (or providers are off); errors stay quiet. */
-function SponsorsSection({ onEconomy, onNotice }: { onEconomy: (economy: Partial<Economy>) => void; onNotice: (text: string) => void }) {
+function SponsorsSection({ onEconomy, onNotice, onCelebrate }: { onEconomy: (economy: Partial<Economy>) => void; onNotice: (text: string) => void; onCelebrate: Celebrate }) {
   const [tasks, setTasks] = useState<SponsorTask[] | null>(null);
   const [checking, setChecking] = useState(false);
   const busy = useRef(false);
   const opened = useRef(false);
+  const tasksRef = useRef<SponsorTask[]>([]);
+  tasksRef.current = tasks ?? [];
 
   useEffect(() => {
     if (!window.Telegram?.WebApp?.initData) { setTasks([]); return; }
@@ -103,10 +106,11 @@ function SponsorsSection({ onEconomy, onNotice }: { onEconomy: (economy: Partial
     if (rewarded.length) {
       onEconomy(result.data);
       setTasks((current) => (current ?? []).filter((task) => !rewarded.includes(task.id)));
-      window.Telegram?.WebApp?.HapticFeedback?.notificationOccurred?.("success");
-      onNotice(`+${rewarded.length * SPONSOR_REWARD} ⚡`);
+      const each = tasksRef.current.filter((task) => rewarded.includes(task.id));
+      const lines = rewarded.map((id) => { const task = each.find((item) => item.id === id); return { amount: task?.reward || SPONSOR_REWARD, currency: task?.currency || ("coins" as const) }; });
+      onCelebrate(lines);
     } else if (manual) onNotice("Подписка не найдена — подпишись и попробуй снова");
-  }, [onEconomy, onNotice]);
+  }, [onEconomy, onNotice, onCelebrate]);
 
   useEffect(() => {
     const back = () => { if (document.visibilityState === "hidden" || !opened.current) return; opened.current = false; void check(false); };
@@ -126,14 +130,14 @@ function SponsorsSection({ onEconomy, onNotice }: { onEconomy: (economy: Partial
   if (!tasks.length) return null;
   return (
     <section className="sec">
-      <SectionHead title="Задания от спонсоров"><span className="note">+{SPONSOR_REWARD} ⚡ за подписку</span></SectionHead>
+      <SectionHead title="Задания от спонсоров"><span className="note">+{SPONSOR_REWARD} <CurrencyIcon currency="coins" size={12} /> за подписку</span></SectionHead>
       <ul className="list">
         {tasks.map((task) => (
           <li key={task.id}>
             <div className="row">
               <span className="row-body"><span className="row-title"><span>{task.title}</span></span></span>
               <span className="row-end">
-                <RewardView rewards={[{ amount: task.reward_energy || SPONSOR_REWARD, currency: "energy" }]} />
+                <RewardView rewards={[{ amount: task.reward || SPONSOR_REWARD, currency: task.currency || "coins" }]} />
                 <button className="btn secondary sm" onClick={() => { opened.current = true; openSponsorLink(task.url); }}>Подписаться</button>
                 <button className="btn text sm" disabled={checking} onClick={() => void check(true)}>Проверить</button>
               </span>
@@ -147,7 +151,8 @@ function SponsorsSection({ onEconomy, onNotice }: { onEconomy: (economy: Partial
 
 type TasksProps = TaskCtx & {
   onEconomy: (economy: Partial<Economy>) => void;
-  now: number; onDaily: () => void; onClaim: (id: string) => void; onAction: (id: string) => void; onNotice: (text: string) => void;
+  onCelebrate: Celebrate;
+  now: number; onDaily: (from?: DOMRect) => void; onClaim: (id: string, from?: DOMRect) => void; onAction: (id: string) => void; onNotice: (text: string) => void;
 };
 
 export function TasksSheet({ onClose, ...props }: TasksProps & { onClose: () => void }) {
@@ -158,7 +163,7 @@ export function TasksSheet({ onClose, ...props }: TasksProps & { onClose: () => 
   );
 }
 
-function TasksScreen({ onEconomy, app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: TasksProps) {
+function TasksScreen({ onCelebrate, onEconomy, app, now, favorites, homeStatus, localDone, onDaily, onClaim, onAction, onNotice }: TasksProps) {
   const server = app.server;
   const daily = server?.daily;
   const rewards = daily?.rewards ?? PREVIEW_REWARDS;
@@ -172,7 +177,7 @@ function TasksScreen({ onEconomy, app, now, favorites, homeStatus, localDone, on
   const streakWord = streak === 1 ? "день" : streak >= 2 && streak <= 4 ? "дня" : "дней";
   return (
     <section className="screen">
-      <SponsorsSection onEconomy={onEconomy} onNotice={onNotice} />
+      <SponsorsSection onEconomy={onEconomy} onNotice={onNotice} onCelebrate={onCelebrate} />
       <section className="sec">
         <SectionHead title="Ежедневный подарок"><span className="note">Серия: {streak} {streakWord}</span></SectionHead>
         <div className="days">
@@ -192,7 +197,7 @@ function TasksScreen({ onEconomy, app, now, favorites, homeStatus, localDone, on
             );
           })}
         </div>
-        <button className="btn primary block" onClick={onDaily} disabled={claimedToday || !daily}>
+        <button className="btn primary block" onClick={(event) => onDaily(event.currentTarget.getBoundingClientRect())} disabled={claimedToday || !daily}>
           {claimedToday ? <><AppIcon id="check" size={16} /> Получено сегодня</> : <>Получить +{rewards[streakDay - 1]?.amount ?? 5} {rewards[streakDay - 1] && <CurrencyIcon currency={rewards[streakDay - 1].currency} />}</>}
         </button>
         <p className="note">
@@ -246,10 +251,10 @@ function TasksScreen({ onEconomy, app, now, favorites, homeStatus, localDone, on
                     ) : needsAction ? (
                       <>
                         <button className="btn secondary sm" onClick={() => onAction(task.id)}>{actionLabel}</button>
-                        {task.id === "channel" && <button className="btn text sm" onClick={() => onClaim(task.id)}>Проверить</button>}
+                        {task.id === "channel" && <button className="btn text sm" onClick={(event) => onClaim(task.id, event.currentTarget.getBoundingClientRect())}>Проверить</button>}
                       </>
                     ) : (
-                      done ? <button className="btn primary sm" aria-label="Забрать награду" onClick={() => onClaim(task.id)}>Забрать</button>
+                      done ? <button className="btn primary sm" aria-label="Забрать награду" onClick={(event) => onClaim(task.id, event.currentTarget.getBoundingClientRect())}>Забрать</button>
                         : task.goal > 1 ? <span className="row-meta">{task.progress}/{task.goal}</span> : null
                     )}
                   </span>

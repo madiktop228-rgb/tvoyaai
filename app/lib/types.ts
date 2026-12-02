@@ -43,7 +43,7 @@ export type Me = ServerRewards & Economy & {
   adult_confirmed: boolean; bot_username?: string; settings?: { initiative: boolean }; owned: string[]; claimed_tasks: string[]; messages_total: number; photo_unlocks: Record<string, number[]>; photos_enabled?: boolean;
   payer?: boolean; videos_enabled?: boolean;
 };
-export type SponsorTask = { id: number; provider: string; url: string; title: string; reward_energy: number };
+export type SponsorTask = { id: number; provider: string; url: string; title: string; reward: number; currency: "energy" | "coins" };
 export type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };
 export type TelegramUser = { id?: number; first_name?: string; last_name?: string; username?: string; photo_url?: string };
 export type TelegramWebApp = {

@@ -3171,3 +3171,107 @@ button.limit small {
   align-items: center;
   gap: var(--s2);
 }
+
+/* Reward burst: transform/opacity only */
+.rb {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rb-dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 12, 14, 0.6);
+}
+
+.rb-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 360px;
+  height: 360px;
+  margin: -180px 0 0 -180px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(231, 166, 161, 0.38), rgba(231, 166, 161, 0.12) 55%, transparent);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.rb-card {
+  position: relative;
+  min-width: 200px;
+  padding: var(--s5) var(--s6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  align-items: center;
+  border-radius: var(--r-card);
+  background: rgba(28, 28, 32, 0.78);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  will-change: transform, opacity;
+}
+
+.rb-line {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  justify-content: center;
+  column-gap: var(--s2);
+  text-align: center;
+}
+
+.rb-ic {
+  color: var(--rose);
+  display: inline-flex;
+}
+
+.rb-plus {
+  font-size: 44px;
+  line-height: 48px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.rb-num {
+  font-weight: 700;
+}
+
+.rb-label {
+  grid-column: 1 / -1;
+  font-size: var(--fs-sec);
+  line-height: var(--lh-sec);
+  color: var(--muted);
+}
+
+.rb-fly {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.rb-p {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--rose);
+  display: inline-flex;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.rb-ghost {
+  position: fixed;
+  display: inline-flex;
+  will-change: transform;
+  pointer-events: none;
+}
