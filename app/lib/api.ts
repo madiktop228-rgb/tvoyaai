@@ -1,4 +1,4 @@
-import type { ApiResult, ChatPhoto } from "./types";
+import type { ApiResult, ChatPhoto, ChatVideo } from "./types";
 
 export async function callApi<T = object>(path: string, body: Record<string, unknown> = {}): Promise<ApiResult<T>> {
   const initData = typeof window === "undefined" ? "" : window.Telegram?.WebApp?.initData || "";
@@ -15,3 +15,7 @@ export async function callApi<T = object>(path: string, body: Record<string, unk
 export const mediaUrl = (url: string) => (url.startsWith("/miniapp/media/") ? url.replace("/miniapp/media/", "/api/media/") : url);
 
 export const normPhoto = (photo: ChatPhoto): ChatPhoto => ({ ...photo, url: mediaUrl(photo.url), caption: photo.caption ?? "" });
+
+export const normVideo = (video: ChatVideo): ChatVideo => ({
+  ...video, url: video.url ? mediaUrl(video.url) : undefined, poster: video.poster ? mediaUrl(video.poster) : "", caption: video.caption ?? "",
+});

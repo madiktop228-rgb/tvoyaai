@@ -5,14 +5,14 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "re
 import { AppIcon, BoltIcon, CoinIcon } from "./icons";
 import { type Story } from "./stories";
 import { Character, CharacterCategory, Gender, TYPE_OPTIONS, characters } from "./characters";
-import { COINS_TO_ENERGY, ENERGY_PER_MESSAGE, PHOTO_UNLOCK_COST, ShopCategory, responseStyles, shopCategories } from "./product-data";
-import { callApi, mediaUrl, normPhoto } from "./lib/api";
+import { COINS_TO_ENERGY, ENERGY_PER_MESSAGE, PHOTO_UNLOCK_COST, ShopCategory, VIDEO_GEN_COST, VIDEO_UNLOCK_COST, responseStyles, shopCategories } from "./product-data";
+import { callApi, mediaUrl, normPhoto, normVideo } from "./lib/api";
 import { CustomCharacter, CustomEntry, getCharacter, getHook, getStories, isCustomId, registerCustom } from "./lib/registry";
-import type { AppState, ChatMap, ChatPhoto, ChatRecord, Economy, Me, Message, PairConfig, PairMap, ReplyQuote, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
+import type { AppState, ChatMap, ChatPhoto, ChatRecord, ChatVideo, Economy, Me, Message, PairConfig, PairMap, ReplyQuote, Reward, TelegramUser, TelegramWebApp } from "./lib/types";
 import { excerpt, parseThoughts, parseUserPhoto, prepareImage, readMs, spokenText, splitParts, typingMs } from "./lib/chat";
 import { Avatar, Balances, Photo, Pic, SectionHead } from "./components/common";
 import { Creator } from "./components/Creator";
-import { PhotoBubble, PhotoViewer } from "./components/ChatPhoto";
+import { PhotoBubble, PhotoViewer, PlayGlyph, VideoBubble, VideoViewer } from "./components/ChatPhoto";
 import { MessageMenu, type MenuTarget } from "./components/MessageMenu";
 import { ShopSheet, type ShopTab } from "./components/ShopSheet";
 import { TasksSheet, availableCount, copyReferral, rewardText, type HomeStatus } from "./components/TasksSheet";
@@ -35,13 +35,16 @@ const CHAT_KEY = "tvoyaaibot:chats:v3";
 const FAVORITE_KEY = "tvoyaaibot:favorites:v2";
 const PIN_KEY = "tvoyaaibot:pins:v1";
 const PHOTO_PRICE = 3;
+const PAYER_ONLY = "Видео открываются после первой покупки";
+const VIDEO_POLL_MS = 5000;
+const VIDEO_POLL_LIMIT_MS = 3 * 60 * 1000;
 type Attachment = { base64: string; mime: "image/jpeg"; url: string };
 type Editing = { id: string; serverId?: number; last: boolean; original: string };
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const defaultConfig = (): PairConfig => ({ scenario: 0, tone: "mature", model: "qwen", style: "standard" });
 const initialState = (): AppState => ({
   pairs: [], configs: {}, settings: { initiative: true, photos: true, rpg: false, noHints: false },
-  energy: 0, coins: 0, regenAt: 0, regenCap: 20, regenInterval: 1800, owned: [], claimed: [], adultConfirmed: false, messagesTotal: 0, photoUnlocks: {}, photosEnabled: false, server: null,
+  energy: 0, coins: 0, regenAt: 0, regenCap: 20, regenInterval: 1800, owned: [], claimed: [], adultConfirmed: false, messagesTotal: 0, photoUnlocks: {}, photosEnabled: false, payer: false, videosEnabled: false, server: null,
 });
 const regenAtOf = (regen: Economy["regen"]) => (regen.next_in_seconds > 0 ? Date.now() + regen.next_in_seconds * 1000 : 0);
 /** Whole minutes (at least 1) until a timestamp. */
@@ -73,7 +76,7 @@ const inboxItems = (): InboxItem[] => {
     return { character, story: chatStories[(day + index) % chatStories.length], minutes };
   }).filter((item) => item.story);
 };
-const lastLine = (chat?: ChatRecord) => { const last = chat?.messages.at(-1); return last ? (last.content || (last.photo ? "Фото" : "")) : ""; };
+const lastLine = (chat?: ChatRecord) => { const last = chat?.messages.at(-1); return last ? (last.content || (last.photo ? "Фото" : last.video ? "Видео" : "")) : ""; };
 
 /** Render *действия* from the model as italics; everything else stays plain text. */
 function renderMessage(text: string) {
@@ -192,6 +195,10 @@ export default function Home() {
   const turn = useRef<{ token: number; photo: { characterId: string; storyId?: string; msg: Message } | null }>({ token: 0, photo: null });
   const [photoBusy, setPhotoBusy] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ChatPhoto | null>(null);
+  const [videoViewer, setVideoViewer] = useState<ChatVideo | null>(null);
+  /** Character whose on-demand video is being made (the server works 1–2 min; the client polls video/list). */
+  const [videoJob, setVideoJob] = useState<string | null>(null);
+  const [videoOffer, setVideoOffer] = useState<string | null>(null);
   const [shopFilter, setShopFilter] = useState<Set<ShopCategory>>(new Set(shopCategories.map((item) => item.id)));
   const [shopTab, setShopTab] = useState<ShopTab>("packs");
   const botUsername = useRef("VelvetRusBot");
@@ -227,7 +234,8 @@ export default function Home() {
     setApp((current) => ({
       ...current, settings: me.settings ? { ...current.settings, initiative: me.settings.initiative } : current.settings,
       owned: me.owned, adultConfirmed: me.adult_confirmed, claimed: me.claimed_tasks, messagesTotal: me.messages_total,
-      photoUnlocks: me.photo_unlocks, photosEnabled: Boolean(me.photos_enabled), server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
+      photoUnlocks: me.photo_unlocks, photosEnabled: Boolean(me.photos_enabled),
+      payer: Boolean(me.payer), videosEnabled: Boolean(me.videos_enabled), server: { daily: me.daily, tasks: me.tasks, referral: me.referral },
     }));
   }, [applyEconomy]);
   const refreshMe = useCallback(async () => {
@@ -354,6 +362,21 @@ export default function Home() {
       return chat ? { ...current, [characterId]: { ...chat, messages: chat.messages.map((item) => (item.id === messageId ? { ...item, ...patch } : item)) } } : current;
     });
   const photoMessage = (photo: ChatPhoto): Message => { const normal = normPhoto(photo); return { id: uid(), role: "assistant", content: normal.caption ?? "", createdAt: Date.now(), photo: normal }; };
+  const videoMessage = (video: ChatVideo): Message => { const normal = normVideo(video); return { id: uid(), role: "assistant", content: normal.caption ?? "", createdAt: Date.now(), video: normal }; };
+  /** Gallery slide for one of her clips: the poster stands in for the photo. */
+  const videoSlide = (video: ChatVideo): ChatPhoto => { const normal = normVideo(video); return { id: normal.id, url: normal.poster, locked: normal.locked, price: normal.price, caption: normal.caption, video: normal }; };
+
+  /** Bought or generated clips: refresh locked video bubbles of this chat. */
+  async function syncVideos(characterId: string, messages: Message[]) {
+    if (guest || !messages.some((item) => item.video?.locked)) return;
+    const result = await callApi<{ videos?: ChatVideo[] }>("video/list", { characterId });
+    const open = new Map((result.ok ? result.data.videos || [] : []).filter((item) => !item.locked).map((item) => [item.id, normVideo(item)]));
+    if (!open.size) return;
+    setChats((current) => {
+      const chat = current[characterId];
+      return chat ? { ...current, [characterId]: { ...chat, messages: chat.messages.map((item) => (item.video && open.has(item.video.id) ? { ...item, video: open.get(item.video.id) } : item)) } } : current;
+    });
+  }
 
   /** The server knows which photos are already open: refresh locked bubbles of this chat. */
   async function syncPhotos(characterId: string, storyId: string | undefined, messages: Message[]) {
@@ -373,7 +396,7 @@ export default function Home() {
     const story = storyOf(character, picked);
     setDetailId(null); setActiveId(character.id);
     const existing = chats[character.id];
-    if (existing?.messages.length && (!picked.storyId || !story || existing.storyId === story.id)) { void syncPhotos(character.id, existing.storyId, existing.messages); return; }
+    if (existing?.messages.length && (!picked.storyId || !story || existing.storyId === story.id)) { void syncPhotos(character.id, existing.storyId, existing.messages); void syncVideos(character.id, existing.messages); return; }
     // Server-side in-character opener for the chosen story; fall back to the bundled text.
     const result = await callApi<{ opener?: string; photo?: ChatPhoto | null }>("opener", { characterId: character.id, storyId: story?.id });
     const content = result.ok && result.data.opener ? result.data.opener : story?.opener ?? character.opening;
@@ -400,7 +423,7 @@ export default function Home() {
     setBusy(true);
     const config = app.configs[character.id] || defaultConfig();
     const story = storyOf(character, config);
-    const call = callApi<{ reply?: string; photo?: ChatPhoto | null; user_message_id?: number; assistant_message_id?: number; user_text?: string } & Partial<Economy>>(extra.photo ? "chat/photo" : "chat", {
+    const call = callApi<{ reply?: string; photo?: ChatPhoto | null; video?: ChatVideo | null; video_offer?: boolean; user_message_id?: number; assistant_message_id?: number; user_text?: string } & Partial<Economy>>(extra.photo ? "chat/photo" : "chat", {
       characterId: character.id, modelId: config.model, tone: config.tone, style: config.style,
       storyId: story?.id, scenario: character.scenario,
       messages: (extra.photo ? history.slice(0, -1) : history).filter((item) => item.content.trim()).map(({ role, content }) => ({ role, content })),
@@ -431,7 +454,9 @@ export default function Home() {
     }
     const answer: Message = { id: uid(), role: "assistant", content: result.data.reply, createdAt: Date.now(), serverId: result.data.assistant_message_id };
     const parts = splitParts(answer.content, story?.mode);
-    turn.current.photo = result.data.photo ? { characterId: character.id, storyId: story?.id, msg: photoMessage(result.data.photo) } : null;
+    const media = result.data.photo ? photoMessage(result.data.photo) : result.data.video ? videoMessage(result.data.video) : null;
+    turn.current.photo = media ? { characterId: character.id, storyId: story?.id, msg: media } : null;
+    setVideoOffer(result.data.video_offer ? character.id : null);
     setChats((current) => {
       const chat = current[character.id];
       const base = (chat?.messages || history).map((item) =>
@@ -685,8 +710,11 @@ export default function Home() {
   useEffect(() => {
     if (!detailId || guest || galleries[detailId]) return;
     let cancelled = false;
-    void callApi<{ photos?: ChatPhoto[] }>("photo/gallery", { characterId: detailId }).then((result) => {
-      if (!cancelled && result.ok && result.data.photos) setGalleries((current) => ({ ...current, [detailId]: result.data.photos!.map(normPhoto) }));
+    void callApi<{ photos?: ChatPhoto[]; videos?: ChatVideo[] }>("photo/gallery", { characterId: detailId }).then((result) => {
+      if (!cancelled && result.ok && result.data.photos) {
+        const slides = [...result.data.photos.map(normPhoto), ...(result.data.videos ?? []).filter((item) => item.poster).map(videoSlide)];
+        setGalleries((current) => ({ ...current, [detailId]: slides }));
+      }
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -732,6 +760,72 @@ export default function Home() {
     if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
     if (result.status === 429) return toast("Подожди немного — фото уже готовится");
     toast(result.status === 502 ? "Не получилось, монеты вернули" : result.data.error || "Не удалось получить фото");
+  }
+
+  function payerOnly() {
+    toast(PAYER_ONLY);
+    goShop("packs");
+  }
+
+  /** Locked clip (chat bubble or profile slide): paying users only, VIDEO_UNLOCK_COST once. */
+  async function openVideo(video: ChatVideo): Promise<ChatVideo | null> {
+    if (!requireTelegram() || photoBusy) return null;
+    if (!app.payer) { payerOnly(); return null; }
+    setPhotoBusy(video.id);
+    const result = await callApi<{ video?: ChatVideo; coins?: number }>("video/open", { videoId: video.id });
+    setPhotoBusy(null);
+    if (typeof result.data.coins === "number") applyCoins(result.data.coins);
+    if (result.ok && result.data.video) return normVideo(result.data.video);
+    if (result.data.code === "payer_only") { payerOnly(); return null; }
+    if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); goShop("packs"); return null; }
+    toast(result.status === 404 ? "Видео недоступно" : result.data.error || "Не удалось открыть видео");
+    return null;
+  }
+
+  async function openChatVideo(characterId: string, messageId: string, video: ChatVideo) {
+    const opened = await openVideo(video);
+    if (opened) patchMessage(characterId, messageId, { video: opened });
+  }
+
+  async function openGalleryVideo(characterId: string, slide: ChatPhoto) {
+    if (!slide.video) return;
+    const opened = await openVideo(slide.video);
+    if (!opened) return;
+    setGalleries((current) => ({ ...current, [characterId]: (current[characterId] ?? []).map((item) => (item.id === opened.id ? videoSlide(opened) : item)) }));
+    setVideoViewer(opened);
+  }
+
+  /** «Видео сейчас»: paying users only, VIDEO_GEN_COST coins; the clip arrives in 1–2 minutes (poll video/list). */
+  async function requestVideo(character: Character) {
+    if (!requireTelegram() || videoJob) return;
+    if (!app.payer) return payerOnly();
+    const story = storyOf(character, app.configs[character.id]);
+    const storyId = activeChat?.storyId ?? story?.id;
+    setVideoOffer(null);
+    const result = await callApi<{ status?: string; coins?: number }>("video/request", { characterId: character.id, storyId });
+    if (typeof result.data.coins === "number") applyCoins(result.data.coins);
+    if (!result.ok) {
+      if (result.data.code === "payer_only") return payerOnly();
+      if (result.status === 402) { toast("Не хватает монет — загляни в пакеты"); return goShop("packs"); }
+      if (result.status === 429) return toast("Она уже снимает видео — подожди немного");
+      return toast(result.data.error || "Не удалось заказать видео");
+    }
+    toast("Снимает для тебя видео — минутку");
+    setVideoJob(character.id);
+    const started = Date.now();
+    while (Date.now() - started < VIDEO_POLL_LIMIT_MS) {
+      await new Promise((resolve) => window.setTimeout(resolve, VIDEO_POLL_MS));
+      const poll = await callApi<{ videos?: ChatVideo[]; job?: { status: string; video_id?: string | null } | null; coins?: number }>("video/list", { characterId: character.id });
+      const job = poll.ok ? poll.data.job : null;
+      if (!job || job.status === "running") continue;
+      if (typeof poll.data.coins === "number") applyCoins(poll.data.coins);
+      setVideoJob(null);
+      const made = job.status === "done" ? poll.data.videos?.find((item) => item.id === job.video_id) : undefined;
+      if (made) return pushMessages(character.id, storyId, videoMessage(made));
+      return toast("Видео не получилось — монеты вернули");
+    }
+    setVideoJob(null);
+    toast("Видео ещё готовится — загляни в чат чуть позже");
   }
 
   function ageYes() {
@@ -993,8 +1087,8 @@ export default function Home() {
             webApp?.openTelegramLink?.(`https://t.me/${botUsername.current}?start=story_${detail.id}__${story.id}`);
             webApp?.close?.();
           }}
-          onOpenLocked={(photo) => openGalleryPhoto(detail.id, photo)}
-          onView={(photo) => setViewer(photo)}
+          onOpenLocked={(photo) => (photo.video ? openGalleryVideo(detail.id, photo) : openGalleryPhoto(detail.id, photo))}
+          onView={(photo) => (photo.video ? setVideoViewer(photo.video) : setViewer(photo))}
         />
       )}
       {active && (
@@ -1019,6 +1113,9 @@ export default function Home() {
           message={message}
           energy={app.energy}
           photosEnabled={app.photosEnabled}
+          videosEnabled={app.videosEnabled}
+          videoJob={videoJob === active.id}
+          videoOffer={videoOffer === active.id && app.videosEnabled}
           photoBusy={photoBusy}
           onMessage={setMessage}
           onSubmit={submit}
@@ -1028,6 +1125,9 @@ export default function Home() {
           onOpenPhoto={(messageId, photo) => openPhoto(active.id, messageId, photo)}
           onRequestPhoto={() => requestPhoto(active)}
           onViewPhoto={setViewer}
+          onOpenVideo={(messageId, video) => openChatVideo(active.id, messageId, video)}
+          onRequestVideo={() => requestVideo(active)}
+          onViewVideo={setVideoViewer}
           listRef={listRef}
         />
       )}
@@ -1083,6 +1183,7 @@ export default function Home() {
         <TasksSheet onEconomy={applyEconomy} app={app} now={now} favorites={favorites.size} homeStatus={homeStatus} localDone={localDone} onDaily={claimDaily} onClaim={claimTask} onAction={taskAction} onNotice={toast} onClose={() => setSheet(null)} />
       )}
       {viewer && <PhotoViewer photo={viewer} onClose={() => setViewer(null)} />}
+      {videoViewer?.url && <VideoViewer video={videoViewer} onClose={() => setVideoViewer(null)} />}
       {energyOut && active && (
         <EnergySheet
           energy={app.energy}
@@ -1500,10 +1601,11 @@ function ProfileScreen({ user, app, available, mine, onToggle, onShop, onTasks, 
   );
 }
 
-function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCancelReply, onMenu, onReplyTo, pinnedId, onUnpin, editing, onCancelEdit, attach, onPick, onClearAttach, message, energy, photosEnabled, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, listRef }: {
-  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; busy: boolean; reveal: { id: string; shown: number } | null; replyTo: ReplyQuote | null; onCancelReply: () => void; onMenu: (item: Message, part: string, element: HTMLElement) => void; onReplyTo: (item: Message, part: string) => void; pinnedId?: string; onUnpin: () => void; editing: Editing | null; onCancelEdit: () => void; attach: Attachment | null; onPick: (file: File) => void; onClearAttach: () => void; message: string; energy: number; photosEnabled: boolean; photoBusy: string | null;
+function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCancelReply, onMenu, onReplyTo, pinnedId, onUnpin, editing, onCancelEdit, attach, onPick, onClearAttach, message, energy, photosEnabled, videosEnabled, videoJob, videoOffer, photoBusy, onMessage, onSubmit, onClose, onProfile, onEnergy, onOpenPhoto, onRequestPhoto, onViewPhoto, onOpenVideo, onRequestVideo, onViewVideo, listRef }: {
+  character: Character; story?: Story; chat?: ChatRecord; typing: boolean; busy: boolean; reveal: { id: string; shown: number } | null; replyTo: ReplyQuote | null; onCancelReply: () => void; onMenu: (item: Message, part: string, element: HTMLElement) => void; onReplyTo: (item: Message, part: string) => void; pinnedId?: string; onUnpin: () => void; editing: Editing | null; onCancelEdit: () => void; attach: Attachment | null; onPick: (file: File) => void; onClearAttach: () => void; message: string; energy: number; photosEnabled: boolean; videosEnabled: boolean; videoJob: boolean; videoOffer: boolean; photoBusy: string | null;
   onMessage: (value: string) => void; onSubmit: (event: FormEvent) => void; onClose: () => void; onProfile: () => void; onEnergy: () => void;
-  onOpenPhoto: (messageId: string, photo: ChatPhoto) => void; onRequestPhoto: () => void; onViewPhoto: (photo: ChatPhoto) => void; listRef: React.RefObject<HTMLDivElement | null>;
+  onOpenPhoto: (messageId: string, photo: ChatPhoto) => void; onRequestPhoto: () => void; onViewPhoto: (photo: ChatPhoto) => void;
+  onOpenVideo: (messageId: string, video: ChatVideo) => void; onRequestVideo: () => void; onViewVideo: (video: ChatVideo) => void; listRef: React.RefObject<HTMLDivElement | null>;
 }) {
   const [camOpen, setCamOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1539,7 +1641,7 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
         <div className="pin-bar">
           <button type="button" className="pin-jump" aria-label="Перейти к закреплённому сообщению" onClick={jumpToPin}>
             <span className="pin-label">Закреплённое сообщение</span>
-            <span className="pin-text">{excerpt(pinned.photo || parseUserPhoto(pinned.content) ? "Фото" : (spokenText(pinned.content) || pinned.content).replace(/\*/g, ""), 100)}</span>
+            <span className="pin-text">{excerpt(pinned.video ? "Видео" : pinned.photo || parseUserPhoto(pinned.content) ? "Фото" : (spokenText(pinned.content) || pinned.content).replace(/\*/g, ""), 100)}</span>
           </button>
           <button type="button" className="icon-btn ghost" aria-label="Открепить" onClick={onUnpin}><AppIcon id="close" size={18} /></button>
         </div>
@@ -1566,6 +1668,10 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
           <button type="button" className="chat-intro-link" onClick={onProfile}>Профиль и все истории</button>
         </div>
         {chat?.messages.flatMap((item) => {
+          if (item.video) {
+            const video = item.video;
+            return [<VideoBubble key={item.id} video={video} busy={photoBusy === video.id} onOpen={() => onOpenVideo(item.id, video)} onView={() => onViewVideo(video)} />];
+          }
           if (item.photo) {
             const photo = item.photo;
             return [<PhotoBubble key={item.id} photo={photo} busy={photoBusy === photo.id} onOpen={() => onOpenPhoto(item.id, photo)} onView={() => onViewPhoto(photo)} />];
@@ -1601,6 +1707,12 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
         })}
         {typing && <div className="message theirs typing" role="status" aria-label={`${character.name} печатает`}><span className="typing-label">{character.name} печатает</span><i /><i /><i /></div>}
         {photoBusy === "request" && <div className="message theirs typing" aria-label="готовит фото"><i /><i /><i /></div>}
+        {videoJob && <div className="message theirs typing" role="status" aria-label={`${character.name} снимает видео`}><span className="typing-label">{character.name} снимает видео</span><i /><i /><i /></div>}
+        {videoOffer && !videoJob && (
+          <button type="button" className="btn secondary video-offer" onClick={onRequestVideo}>
+            <AppIcon id="video" size={18} /> Видео сейчас · <span className="num">{VIDEO_GEN_COST}</span> <CoinIcon size={16} />
+          </button>
+        )}
         {canSend <= 5 && canSend > 0 && <p className="limit">Энергии хватит на {canSend} сообщ.</p>}
         {canSend === 0 && (
           <button className="limit" onClick={onEnergy}>
@@ -1630,14 +1742,21 @@ function ChatView({ character, story, chat, typing, busy, reveal, replyTo, onCan
             <button type="button" className="icon-btn ghost" aria-label="Убрать фото" onClick={onClearAttach}><AppIcon id="close" size={18} /></button>
           </div>
         )}
-        {camOpen && photosEnabled && (
+        {camOpen && (photosEnabled || videosEnabled) && (
           <div className="cam-pop">
-            <button type="button" className="btn secondary" disabled={photoBusy !== null} onClick={() => { setCamOpen(false); onRequestPhoto(); }}>
-              Фото сейчас · <span className="num">{PHOTO_UNLOCK_COST}</span> <CoinIcon size={16} />
-            </button>
+            {photosEnabled && (
+              <button type="button" className="btn secondary" disabled={photoBusy !== null} onClick={() => { setCamOpen(false); onRequestPhoto(); }}>
+                Фото сейчас · <span className="num">{PHOTO_UNLOCK_COST}</span> <CoinIcon size={16} />
+              </button>
+            )}
+            {videosEnabled && (
+              <button type="button" className="btn secondary" disabled={videoJob} onClick={() => { setCamOpen(false); onRequestVideo(); }}>
+                <AppIcon id="video" size={18} /> {videoJob ? "Снимает видео…" : <>Видео сейчас · <span className="num">{VIDEO_GEN_COST}</span> <CoinIcon size={16} /></>}
+              </button>
+            )}
           </div>
         )}
-        {photosEnabled && !attach && !editing && (
+        {(photosEnabled || videosEnabled) && !attach && !editing && (
           <button type="button" className="cam" aria-label="Фото сейчас" aria-expanded={camOpen} onClick={() => setCamOpen(!camOpen)}><AppIcon id="image" size={20} /></button>
         )}
         {!editing && (
@@ -1680,7 +1799,7 @@ function CharacterSheet({ character, gallery, busyPhoto, config, paired, favorit
           {current ? (
             <span className={current.locked ? "photo gallery-shot locked" : "photo gallery-shot"}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={current.url} alt={current.locked ? "Закрытое фото" : `${character.name}, фото`} />
+              <img src={current.url} alt={current.video ? (current.locked ? "Закрытое видео" : `${character.name}, видео`) : current.locked ? "Закрытое фото" : `${character.name}, фото`} />
             </span>
           ) : (
             <Photo character={character} sizes="(max-width: 520px) 100vw, 520px" priority alt={character.name} />
@@ -1692,10 +1811,11 @@ function CharacterSheet({ character, gallery, busyPhoto, config, paired, favorit
               {slides.map((_, i) => <span key={i} className={i <= index ? "on" : ""} />)}
             </div>
           )}
+          {current?.video && <span className="vplay cs-play" aria-hidden="true"><PlayGlyph /></span>}
           {current?.locked && (
             <button className="cs-unlock" onClick={() => onOpenLocked(current)} disabled={busyPhoto === current.id}>
               <AppIcon id="lock" size={16} />
-              <span>{busyPhoto === current.id ? "Открываем…" : <>Открыть · {current.price ?? PHOTO_UNLOCK_COST} <CoinIcon size={13} /></>}</span>
+              <span>{busyPhoto === current.id ? "Открываем…" : <>Открыть · {current.price ?? (current.video ? VIDEO_UNLOCK_COST : PHOTO_UNLOCK_COST)} <CoinIcon size={13} /></>}</span>
             </button>
           )}
           <button className="icon-btn glass cs-close" aria-label="Закрыть" onClick={onClose}><AppIcon id="close" size={20} /></button>

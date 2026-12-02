@@ -8,6 +8,8 @@ export type Currency = "energy" | "coins";
 export const ENERGY_PER_MESSAGE = 2;
 export const COINS_TO_ENERGY = 3;
 export const PHOTO_UNLOCK_COST = 5;
+export const VIDEO_UNLOCK_COST = 15;
+export const VIDEO_GEN_COST = 30;
 
 /** One-time Telegram Stars packs. The server (app/plans.py) is the source of truth for prices and contents. */
 export type Pack = { id: string; name: string; energy: number; coins: number; stars: number; badge?: string };

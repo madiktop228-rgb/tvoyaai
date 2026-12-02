@@ -1,9 +1,11 @@
 import type { Currency, ModelId, RelationshipTone, ResponseStyleId } from "../product-data";
 
-export type ChatPhoto = { id: string; url: string; locked: boolean; price?: number; caption?: string };
+export type ChatVideo = { id: string; locked: boolean; url?: string; poster: string; price?: number; caption?: string; duration?: number };
+/** `video` is set on profile-carousel slides that are her clips (url = the poster). */
+export type ChatPhoto = { id: string; url: string; locked: boolean; price?: number; caption?: string; video?: ChatVideo };
 export type ReplyQuote = { role: "user" | "assistant"; text: string };
 export type Message = {
-  id: string; role: "user" | "assistant"; content: string; createdAt: number; photo?: ChatPhoto;
+  id: string; role: "user" | "assistant"; content: string; createdAt: number; photo?: ChatPhoto; video?: ChatVideo;
   /** Row id on the server (chat_messages.id); absent for openers and photos. Rewind targets it. */
   serverId?: number;
   /** Emoji the user put on this message; reactionsSent are the ones already reported to the model. */
@@ -31,12 +33,15 @@ export type AppState = {
   owned: string[]; claimed: string[]; adultConfirmed: boolean; messagesTotal: number; photoUnlocks: Record<string, number[]>;
   /** Server flag: story photos (library or generation) are available. */
   photosEnabled: boolean;
+  /** Server flags: at least one purchase (videos are sold to payers only); on-demand video generation is available. */
+  payer: boolean; videosEnabled: boolean;
   /** Daily streak, task list and referral data, all rendered from the server. */
   server: ServerRewards | null;
 };
 export type Economy = { energy: number; coins: number; regen: { cap: number; interval_seconds: number; next_in_seconds: number } };
 export type Me = ServerRewards & Economy & {
   adult_confirmed: boolean; bot_username?: string; settings?: { initiative: boolean }; owned: string[]; claimed_tasks: string[]; messages_total: number; photo_unlocks: Record<string, number[]>; photos_enabled?: boolean;
+  payer?: boolean; videos_enabled?: boolean;
 };
 export type SponsorTask = { id: number; provider: string; url: string; title: string; reward_energy: number };
 export type ApiResult<T> = { ok: boolean; status: number; data: T & { code?: string; error?: string } };

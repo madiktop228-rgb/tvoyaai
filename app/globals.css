@@ -2397,6 +2397,72 @@ button.limit small {
   overflow-wrap: anywhere;
 }
 
+/* ---------- Videos in chat ---------- */
+.vbubble > video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+.vbubble .punlock {
+  align-content: center;
+  gap: var(--s3);
+}
+
+.vplay {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  padding-left: 3px;
+  color: var(--text);
+  background: rgba(12, 12, 14, 0.6);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-radius: 50%;
+}
+
+.vbadge {
+  position: absolute;
+  left: var(--s2);
+  bottom: var(--s2);
+  padding: 2px var(--s2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  background: rgba(12, 12, 14, 0.6);
+  border-radius: var(--r-pill);
+  pointer-events: none;
+}
+
+.viewer-video {
+  max-width: 100%;
+  max-height: 100dvh;
+  width: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.cs-play {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - 56px);
+  z-index: 3;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.cam-pop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
 .viewer {
   position: fixed;
   inset: 0;
@@ -3097,4 +3163,11 @@ button.limit small {
 .cs-hero .cs-close,
 .cs-hero .cs-fav {
   top: calc(var(--top-pad) + 14px);
+}
+
+.video-offer {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
 }

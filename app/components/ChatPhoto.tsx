@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 
 import { AppIcon, CoinIcon } from "../icons";
-import { PHOTO_UNLOCK_COST } from "../product-data";
-import type { ChatPhoto } from "../lib/types";
+import { PHOTO_UNLOCK_COST, VIDEO_UNLOCK_COST } from "../product-data";
+import type { ChatPhoto, ChatVideo } from "../lib/types";
 
 /** Photo message: blurred preview with an unlock button, or the open photo (tap = fullscreen). The caption sits under it. */
 export function PhotoBubble({ photo, busy, onOpen, onView }: { photo: ChatPhoto; busy: boolean; onOpen: () => void; onView: () => void }) {
@@ -107,5 +107,62 @@ export function PhotoViewer({ photo, onClose }: { photo: ChatPhoto; onClose: () 
       <button className="icon-btn glass viewer-close" aria-label="Закрыть" onClick={onClose}><AppIcon id="close" size={20} /></button>
       {view.scale === 1 && <p className="viewer-hint">Два касания — приблизить</p>}
     </div>
+  );
+}
+
+/** Her short clip: blurred poster + play mark + unlock pill while locked; open = a muted looping inline player (tap = fullscreen). */
+export function VideoBubble({ video, busy, onOpen, onView }: { video: ChatVideo; busy: boolean; onOpen: () => void; onView: () => void }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [video.url, video.poster]);
+  const price = video.price ?? VIDEO_UNLOCK_COST;
+  return (
+    <div className="pmsg">
+      <div className="pbubble vbubble">
+        {video.locked || !video.url ? (
+          failed || !video.poster ? <span className="ph" aria-hidden="true" /> : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={video.poster} alt="" onError={() => setFailed(true)} />
+          )
+        ) : (
+          <video src={video.url} poster={video.poster || undefined} playsInline muted loop autoPlay preload="metadata" aria-label={video.caption || "Видео"} />
+        )}
+        {video.locked ? (
+          <button className="punlock" disabled={busy} onClick={onOpen} aria-label={`Открыть видео за ${price} монет`}>
+            <span className="vplay" aria-hidden="true"><PlayGlyph /></span>
+            <span className="punlock-pill">
+              <AppIcon id="lock" size={16} />
+              <span className="num">{busy ? "Открываю…" : <>Открыть · {price} <CoinIcon size={14} /></>}</span>
+            </span>
+          </button>
+        ) : (
+          <button className="pview" onClick={onView} aria-label="Смотреть видео на весь экран" />
+        )}
+        {video.duration ? <span className="vbadge num">0:{String(video.duration).padStart(2, "0")}</span> : null}
+      </div>
+      {video.caption && <p className="pcap">{video.caption}</p>}
+    </div>
+  );
+}
+
+export function VideoViewer({ video, onClose }: { video: ChatVideo; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" aria-label="Видео">
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption -- her clips have no speech */}
+      <video className="viewer-video" src={video.url} poster={video.poster || undefined} playsInline controls autoPlay loop />
+      <button className="icon-btn glass viewer-close" aria-label="Закрыть" onClick={onClose}><AppIcon id="close" size={20} /></button>
+    </div>
+  );
+}
+
+export function PlayGlyph({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M8 5.5v13a1 1 0 0 0 1.52.85l10.4-6.5a1 1 0 0 0 0-1.7L9.52 4.65A1 1 0 0 0 8 5.5Z" fill="currentColor" />
+    </svg>
   );
 }
