@@ -56,8 +56,8 @@ function ShopScreen({ energy, coins, tab, selectedPack, onSelectPack, paying, on
           </button>
         </div>
         <p className="note legal-note">
-          Разовая покупка без подписки. Оплачивая, вы принимаете <a href="/terms" target="_blank" rel="noreferrer">Условия</a> и{" "}
-          <a href="/privacy" target="_blank" rel="noreferrer">Политику конфиденциальности</a>.
+          Разовая покупка без подписки. Оплачивая, вы принимаете <a href="https://telegra.ph/Polzovatelskoe-soglashenie--Velvet-12-02" target="_blank" rel="noreferrer">Условия</a> и{" "}
+          <a href="https://telegra.ph/Politika-konfidencialnosti--Velvet-12-02" target="_blank" rel="noreferrer">Политику конфиденциальности</a>.
         </p>
       </section>
       <section className="sec" ref={exchangeRef}>
